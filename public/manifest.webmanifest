@@ -1,7 +1,7 @@
 {
-  "name": "AI记账 - 让每一笔，都心里有数。",
-  "short_name": "AI记账",
-  "description": "说一句，拍一张，轻松记录日常收支与人情往来。",
+  "name": "知余 - 收支有数，生活有余。",
+  "short_name": "知余",
+  "description": "你的个人财务 Agent。用文字、语音或截图整理收支、查询账目，处理人情与借还。",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

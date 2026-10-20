@@ -299,12 +299,12 @@ export function DashboardNav() {
         >
           <Link
             href="/dashboard/assistant"
-            aria-label="AI 记账"
+            aria-label="财务助手"
             aria-current={mobileSection === "assistant" ? "page" : undefined}
             className={cn("flex min-h-16 flex-col items-center justify-center gap-1 text-xs font-medium", mobileSection === "assistant" ? "text-primary bg-primary/5" : "text-muted-foreground hover:bg-accent")}
           >
             <MessageSquare className="size-5" aria-hidden="true" />
-            AI 记账
+            财务助手
           </Link>
           <Link
             href="/dashboard"

@@ -82,7 +82,7 @@ const descriptions: Record<keyof typeof assistantNativeSchemas, string> = {
   prepare_event: "准备涉及钱款或现金流水的借还、归还、送收礼整件方案，不执行付款或写入。新送礼使用payments表达每次真实付款；引用前序付款须等待依赖完成，再按执行回执中的transaction_id关联已有流水，不另建合计支出。纯实物且没有现金付款/收入的送礼或借还用manage清单与prepare_command台账，估值不产生流水。",
   prepare_records: "准备普通收支核对组；覆盖全部相关未完成record事项。系统从原文sources和回答分页提取，不由本工具填写账目事实；等待用户确认入账。",
   draft_action: "仅处理页面提供的真实草稿/已入账批次，不能用账本记录ID或审批ID冒充批次。edit修改未入账草稿字段；update只修改草稿成员；remove移除草稿；confirm准备草稿确认；undo撤销已入账批次。修改数据库中的记录使用prepare_command。实际结果由页面和数据库回执确定。",
-  navigate: "仅Ledger页面入口、草稿排序或清空对话；页面交付回执才表示完成，不允许任意URL。",
+  navigate: "仅当前应用的页面入口、草稿排序或清空对话；页面交付回执才表示完成，不允许任意URL。",
   control: "仅批准、取消或查询既有不可变方案。附带字段修订的请求必须准备新的资源/事件预览，不能通过本工具修改或批准旧内容。changes完整表达本轮修改条件，服务端会拒绝含修改条件的旧方案控制。目标ID、原文及绑定版本均校验，后台只保存决定，授权会话核验执行。",
   reuse_result: "仅在本任务重复核对后，用户明确确认同一次发生且原输出有成功凭据时复用，不能重放入账。",
   respond: "普通解释、最终总结或具体澄清。needs_input=true等待回答；引用具体事项的operation_id。不得用文字或总结替代未完成业务操作。",
@@ -223,7 +223,7 @@ export function assistantNativeDecision(call: AssistantNativeCall, controlContex
     }
     case "reuse_result": step.kind = "reuse"; step.arguments_json = JSON.stringify({ source_output_id: p.source_output_id, decision: p.decision, answer_quote: p.answer_quote }); break;
     case "respond": step.needs_input = p.needs_input as boolean; respond({ action: "chat", reply: p.reply }); break;
-    default: throw new AssistantAgentStepError("tool_name", "不是本轮提供的Ledger工具");
+    default: throw new AssistantAgentStepError("tool_name", "不是本轮提供的账本工具");
   }
   return { step, call: { ...call, input: p } };
 }
@@ -282,7 +282,7 @@ export function assistantReadSummaryMessages(goal: string, results: AssistantAge
   ];
 }
 
-export const ASSISTANT_NATIVE_AGENT_PROMPT = `${ASSISTANT_AGENT_DOMAIN_PROMPT}\n${ASSISTANT_CONTROL_AUTHORIZATION_PROMPT.replaceAll("respond/chat", "respond").replaceAll("plan准备", "set_workflow准备")}\n当前使用Ledger原生工具协议。日期以today为基准；本月或这个月未限定截至今日时使用整月首尾日。每轮提交一个决定；set_workflow中的reads一次提供多个独立查询，由程序执行后再调用模型汇总。参数是对象，不输出自定义步骤JSON、arguments_json或plan_json。普通回复和澄清使用respond提交reply与needs_input，不直接输出无状态正文。只填写本轮工具schema实际提供的字段；schema没有operation_id/target_reference/user_quote时不填写这些字段，服务端会绑定它们，不用生成空字符串或null占位。
+export const ASSISTANT_NATIVE_AGENT_PROMPT = `${ASSISTANT_AGENT_DOMAIN_PROMPT}\n${ASSISTANT_CONTROL_AUTHORIZATION_PROMPT.replaceAll("respond/chat", "respond").replaceAll("plan准备", "set_workflow准备")}\n当前使用当前应用的原生工具协议。日期以today为基准；本月或这个月未限定截至今日时使用整月首尾日。每轮提交一个决定；set_workflow中的reads一次提供多个独立查询，由程序执行后再调用模型汇总。参数是对象，不输出自定义步骤JSON、arguments_json或plan_json。普通回复和澄清使用respond提交reply与needs_input，不直接输出无状态正文。只填写本轮工具schema实际提供的字段；schema没有operation_id/target_reference/user_quote时不填写这些字段，服务端会绑定它们，不用生成空字符串或null占位。
 理解整段请求后再规划。指代、省略和跨句引用是正常语言：以对话中实际出现的事项为候选，唯一且语义相容的先行事项直接建立depends_on；不存在于上下文中的假想事项不是候选，不构成需要澄清的理由。关联付款只准备新预览，用户会在该预览确认关系，不在唯一引用前再额外询问一次。依赖执行后，以该事项成功回执及target_verification取得原流水ID来继续，不重新猜测对象或创建重复付款。成员、分类等修饰条件附在业务事项sources中，不另建修改操作。
 业务目标先set_workflow保存完整清单与全部独立查询参数reads，sources逐字覆盖原目标；保留稳定事项ID、完整原文和已接受条件，最多32项。未完成且依赖满足的步骤引用operation_id；纯聊天、完整只读总结及单一control省略operation_id。不修改已完成状态或凭据。
 sources分别引用各事项对应的原文片段，合起来覆盖全部目标。多个同类action可共享原句；不同action不能把同一完整目标重复当作各自来源。明确事实有多次发生时保留独立身份，不重复同一次发生。保存原文及已接受回答，不增删目标或靠改sources绕过校验。已有清单不再重建；事实回答能继续就执行下一步。确需修订时revise_workflow只传未完成事项的改动，程序组装完整清单并执行原有全部校验，已完成事项无需也不能让模型重写。

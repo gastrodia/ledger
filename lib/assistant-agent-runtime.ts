@@ -428,7 +428,7 @@ export async function runAssistantAgent(o: AssistantAgentOptions): Promise<Assis
           const operation = s.operation_id != null ? workflowOperation(c.operations || [], s.operation_id) : undefined;
           if (operation && (operation.action !== "control" || operation.status !== "pending" || operation.questions?.length)) throw new Error("控制步骤必须绑定未完成且无歧义的control事项。");
           if (c.operations && !operation) throw new Error("组合任务的控制步骤必须指定对应control事项，不能丢弃原任务。");
-          if (!o.adapters.control) throw new Error("当前没有可用的Ledger控制工具。");
+          if (!o.adapters.control) throw new Error("当前没有可用的财务控制工具。");
           // Journal the exact identity before dispatch. Replays use the same
           // action ID and existing atomic execution claim, never a new preview.
           append("control_request", control); await save();

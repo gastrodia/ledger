@@ -1,7 +1,7 @@
 import { ReactNode } from "react";
 import { ArrowDownLeft, Check, Coffee, MessageCircle, Utensils } from "lucide-react";
 import { BrandLogo, BrandMark } from "@/components/brand/brand-logo";
-import { BRAND_NAME } from "@/lib/brand";
+import { BRAND_NAME, BRAND_POSITIONING, BRAND_TAGLINE } from "@/lib/brand";
 import styles from "./auth-layout.module.css";
 
 interface AuthLayoutProps {
@@ -11,6 +11,7 @@ interface AuthLayoutProps {
 }
 
 export function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
+  const [taglineLead, taglineEnd] = BRAND_TAGLINE.split("，");
   return (
     <div className={styles.page}>
       <header className={styles.header}>
@@ -18,9 +19,9 @@ export function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
       </header>
       <main className={styles.main}>
         <section className={styles.story} aria-label={`认识 ${BRAND_NAME}`}>
-          <div className={styles.eyebrow}><span /> 记账这件小事，可以更轻松</div>
-          <h2 className={styles.headline}>让每一笔，<br /><span>都心里有数。</span></h2>
-          <p className={styles.description}>说一句，拍一张。<br />把日常收支，慢慢记成生活的模样。</p>
+          <div className={styles.eyebrow}><span /> {BRAND_POSITIONING}</div>
+          <h2 className={styles.headline}>{taglineLead}，<br /><span>{taglineEnd}</span></h2>
+          <p className={styles.description}>用文字、语音或截图，<br />整理收支、查询账目，处理人情与借还。</p>
           <figure className={styles.demo} aria-label="AI 整理账目的功能示意">
             <figcaption className={styles.demoLabel}>比如，今天的一顿午饭</figcaption>
             <div className={styles.message}><MessageCircle size={17} aria-hidden="true" /><span>午饭 32 元，咖啡 18 元</span></div>
@@ -43,15 +44,15 @@ export function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
             </div>
             <ArrowDownLeft className={styles.demoArrow} strokeWidth={1.2} aria-hidden="true" />
           </figure>
-          <p className={styles.storyFootnote}>日常收支<span>·</span>人情往来<span>·</span>一家人的账本</p>
+          <p className={styles.storyFootnote}>日常收支<span>·</span>人情往来<span>·</span>借还管理</p>
         </section>
         <div className={styles.mobileIntro}>
-          <p>让每一笔，<span>都心里有数。</span></p>
-          <span>说一句，拍一张，轻松记账。</span>
+          <p>{taglineLead}，<span>{taglineEnd}</span></p>
+          <span>{BRAND_POSITIONING}</span>
         </div>
         <section className={styles.panel} aria-labelledby="auth-title">
           <div className={styles.panelHeader}>
-            <span className={styles.panelKicker}>你的家庭生活账本</span>
+            <span className={styles.panelKicker}>{BRAND_POSITIONING}</span>
             <h1 id="auth-title">{title}</h1>
             {subtitle && <p>{subtitle}</p>}
           </div>
@@ -59,7 +60,7 @@ export function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
         </section>
       </main>
       <footer className={styles.footer}>
-        <span>© {new Date().getFullYear()} {BRAND_NAME}</span><span>认真生活，轻松记账。</span>
+        <span>© {new Date().getFullYear()} {BRAND_NAME}</span><span>{BRAND_TAGLINE}</span>
       </footer>
     </div>
   );

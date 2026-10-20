@@ -5,6 +5,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout";
 import { Button } from "@/components/ui/button";
 import { DraftNotice } from "@/components/ui/draft-notice";
 import { cn } from "@/lib/utils";
+import { BRAND_NAME, BRAND_POSITIONING } from "@/lib/brand";
 import { MessageCircle, Trash2 } from "lucide-react";
 
 import { AssistantComposer } from "@/components/assistant/composer";
@@ -14,11 +15,11 @@ import { useAssistantController } from "@/hooks/assistant/use-assistant-controll
 export default function AssistantPage() {
   const assistant = useAssistantController();
   const { configured, loadError, savingId, undos, draft, reloadSetup, clearConversation, taskConnectionError, taskSubscriptionRef, confirmingIds, undoingIds, confirm, undoSaved, busy, detachedConfirmations, unresolved } = assistant;
-  return <DashboardLayout viewport contentClassName="px-0 pb-1.5 md:px-0 md:pb-1.5 lg:px-0 lg:pb-7"><section className="flex h-full min-h-0 w-full flex-col text-foreground [&_*]:motion-reduce:scroll-auto [&_*]:motion-reduce:transition-none" aria-label="AI 记账">
+  return <DashboardLayout viewport contentClassName="px-0 pb-1.5 md:px-0 md:pb-1.5 lg:px-0 lg:pb-7"><section className="flex h-full min-h-0 w-full flex-col text-foreground [&_*]:motion-reduce:scroll-auto [&_*]:motion-reduce:transition-none" aria-label={`${BRAND_NAME}财务助手`}>
     <div className={cn(contentWidthClass, "shrink-0")}>
     <header className="mb-3.5 flex shrink-0 items-center gap-3">
       <div className="flex size-[42px] shrink-0 items-center justify-center rounded-[14px] bg-[color-mix(in_srgb,var(--color-primary)_9%,var(--color-background))] text-primary"><MessageCircle size={22} /></div>
-      <div className="min-w-0 flex-1"><h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.5px]">AI 记账</h1><p className="mt-[3px] text-[12px] leading-[18px] text-muted-foreground">{unresolved ? `${unresolved} 笔待确认` : "随手记录，清楚每一笔"}</p></div>
+      <div className="min-w-0 flex-1"><h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.5px]">{BRAND_NAME}</h1><p className="mt-[3px] text-[12px] leading-[18px] text-muted-foreground">{unresolved ? `${unresolved} 笔待确认` : BRAND_POSITIONING}</p></div>
       <Button type="button" variant="ghost" className={cn(buttonClass, iconButtonClass)} aria-label="清空对话" onClick={clearConversation} title="清空对话"><Trash2 size={19} /></Button>
     </header>
     <DraftNotice draft={draft} hideSaved hidePending />

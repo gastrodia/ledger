@@ -2,7 +2,7 @@ export const dashboardNavigationGroups = [
   {
     label: "日常账本",
     items: [
-      { href: "/dashboard/assistant", label: "AI 记账", icon: "assistant" },
+      { href: "/dashboard/assistant", label: "财务助手", icon: "assistant" },
       { href: "/dashboard", label: "交易记录", icon: "transactions" },
       { href: "/dashboard/stats", label: "统计分析", icon: "stats" },
       { href: "/dashboard/loans", label: "欠款/借款", icon: "loans" },

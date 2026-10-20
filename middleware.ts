@@ -45,7 +45,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // 已认证用户访问登录/注册页，重定向到 AI 记账
+  // 已认证用户访问登录/注册页，重定向到财务助手
   if (isAuthRoute && isAuthenticated) {
     return NextResponse.redirect(new URL('/dashboard/assistant', request.url));
   }

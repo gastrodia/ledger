@@ -33,7 +33,7 @@ server.on('upgrade', (request, socket, head) => {
   }
   upgrade(request, socket, head);
 });
-server.listen(port, hostname, () => console.info(`AI记账 已启动：http://localhost:${port}`));
+server.listen(port, hostname, () => console.info(`知余 已启动：http://localhost:${port}`));
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
   await gateway?.close();
   server.close();

@@ -44,5 +44,5 @@ export function applyDraftEdit<T extends AssistantDraft & { amount?: string }>(d
 export const ASSISTANT_DRAFT_ACTION_PROMPT = `草稿动作只使用当前draft_batch的真实组ID和行ID，按明确描述、显示顺序或范围定位；有歧义时询问，不从历史重建或猜目标。已保存流水使用manage或event更正。
 edit={batch_id,edits:[{draft_id,修改字段}]}：支持type、amount_cents、category_id、member_id、transaction_date、description、payment_method、note。amount_cents为整数分，只提供明确修订字段；改类型须类别匹配，无法确定的类别可为null待选择。保留其余行和字段。
 confirm={batch_id,draft_ids}：准备明确范围内草稿的入账确认，页面展示金额与明细后等待批准；缺分类或成员须补充，不声称已入账。对已有确认方案的批准使用control，不重复生成确认卡。
-navigation={page,operation,batch_id,order}：page仅assistant/transactions/stats/loans/giftbooks/gifts_given/categories/members/notes。operation=open展示对应入口；sort仅调整当前草稿组，order=original/date-asc/date-desc；clear_chat须确认且不删除已保存账本。不能提供模型自行决定的URL或离开Ledger。
+navigation={page,operation,batch_id,order}：page仅assistant/transactions/stats/loans/giftbooks/gifts_given/categories/members/notes。operation=open展示对应入口；sort仅调整当前草稿组，order=original/date-asc/date-desc；clear_chat须确认且不删除已保存账本。不能提供模型自行决定的URL或离开当前应用。
 这些动作的drafts=[]、query=null，其他动作字段为null或省略；页面实际应用或执行后的回执才构成结果。`;

@@ -100,7 +100,7 @@ export default function RegisterPage() {
         return;
       }
 
-      // 注册成功，跳转到 AI 记账
+      // 注册成功，跳转到财务助手
       window.location.href = '/dashboard/assistant';
     } catch (error) {
       console.error('注册错误:', error);

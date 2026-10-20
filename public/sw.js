@@ -1,4 +1,4 @@
-const CACHE_NAME = "ledger-pwa-v4";
+const CACHE_NAME = "ledger-pwa-v5";
 const OFFLINE_URL = "/offline.html";
 
 self.addEventListener("install", (event) => {

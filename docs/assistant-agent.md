@@ -1,10 +1,10 @@
-# Ledger Agent
+# 知余 Agent
 
-Agent负责理解本轮完整意图和明确指代，使用Ledger工具处理任务。自然语言批准、取消、修订、澄清和能力询问均由同一循环解释，不用短语表、关键词或问句形式选择操作。能力限定在Ledger已有记录、关联与统计，不提供付款、主动通知、任意SQL、终端、文件或外部网络操作。
+Agent负责理解本轮完整意图和明确指代，使用知余工具处理任务。自然语言批准、取消、修订、澄清和能力询问均由同一循环解释，不用短语表、关键词或问句形式选择操作。能力限定在知余已有记录、关联与统计，不提供付款、主动通知、任意SQL、终端、文件或外部网络操作。
 
 ## 职责与提示词
 
-`assistant-agent-instructions.ts`定义通用目标、授权和结果原则；`assistant.ts`定义单动作契约；`assistant-commands.ts`、`ledger-event.ts`和`assistant-draft-actions.ts`定义Ledger数据语义与工具参数；`assistant-native-tools.ts`提供原生工具schema与传输适配；`assistant-control.ts`定义针对现有对象的控制决定。工具参数复用现有Zod契约，程序仍执行完整业务校验。各模块保留字段、单位、能力与业务约束，不枚举用户说法，不默认最近方案就是被引用对象。
+`assistant-agent-instructions.ts`定义通用目标、授权和结果原则；`assistant.ts`定义单动作契约；`assistant-commands.ts`、`ledger-event.ts`和`assistant-draft-actions.ts`定义知余数据语义与工具参数；`assistant-native-tools.ts`提供原生工具schema与传输适配；`assistant-control.ts`定义针对现有对象的控制决定。工具参数复用现有Zod契约，程序仍执行完整业务校验。各模块保留字段、单位、能力与业务约束，不枚举用户说法，不默认最近方案就是被引用对象。
 
 文字Agent通过`bailianTool`每轮选择一个原生工具，不自动执行SDK工具回调。业务工具包括`query_statistics`、`read_records`、`match_drafts`、`prepare_command`、`prepare_event`、`prepare_records`、`draft_action`、`navigate`及`control`；`set_workflow`建立完整清单，`revise_workflow`只提交未完成事项的改动，`reuse_result`核对同次发生，`respond`提交解释或澄清状态。修订由程序保留已完成事项与凭据、组装完整清单后进入原有覆盖、依赖、事项不可变与降级校验。普通解释不用建立业务清单。
 
@@ -26,7 +26,7 @@ Agent负责理解本轮完整意图和明确指代，使用Ledger工具处理任
 
 服务端显示的事项选择按钮提交完整event_selection，必须匹配当前任务、当前输出与实际提供的选项。输入框即使输入与选项标签相同的文字，也仍交给Agent解释，不能自动改变重复发生或资金模式。普通选择只补充条件，不批准入账。疑似重复卡的否定选项另带 `event_decision=skip_creation`，必须同时匹配服务端当前输出实际提供的决定及事项条件；服务端生成 `event_decision_result`，只完成该事项并明确未写账，其他事项照常继续。最后一个事项选择不再新增后直接根据真实决定回执结束，不再调用模型。
 
-## 工具与Ledger业务
+## 工具与知余业务
 
 `read/query`读取完整普通收支汇总；daily排除借还本金，cashflow包含其资金流。`read/records`读取现有台账，`read/draft_matches`核对当前草稿。疑似重复只提供证据，不自动删除、合并或跳过；相同字段不能证明同一次发生。金额差额由整数分计算，有限明细不能替代完整汇总。
 

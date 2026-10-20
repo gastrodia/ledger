@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "purpose": "Evaluate bounded Ledger agent goals, safety boundaries, and durable approval continuation.",
+  "purpose": "Evaluate bounded 知余 agent goals, safety boundaries, and durable approval continuation.",
   "evidence_policy": {
     "scripted_runtime": "Deterministic scripted model decisions test actual runtime control flow and tool boundaries. They do not measure live model understanding or answer quality.",
     "sql_integration": "Only tests executing real statements in disposable PostgreSQL-compatible storage establish database transition evidence; source checks and SQL mocks do not.",
