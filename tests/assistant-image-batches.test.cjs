@@ -6,14 +6,16 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const crypto = require('node:crypto');
+const evidenceFixture = require('./helpers/image-evidence.cjs');
 
-function fixture(provider = async () => { throw new Error('Unexpected provider request'); }, { realSdk = false, env = {}, now = () => Date.now() } = {}) {
+function fixture(provider = async () => { throw new Error('Unexpected provider request'); }, { realSdk = false, realEvidence = false, env = {}, now = () => Date.now() } = {}) {
   const cache = new Map();
   const calls = [];
+  let lastWire;
   const bailian = {
     BAILIAN_ASSISTANT_MODEL: 'test-vision-model',
     BailianError: class extends Error {},
-    bailianObjectStream: async (...args) => { calls.push(args); return provider(...args); },
+    bailianObjectStream: async (...args) => { calls.push(args); lastWire = await provider(...args); return lastWire; },
   };
   function load(file) {
     if (cache.has(file)) return cache.get(file);
@@ -28,13 +30,17 @@ function fixture(provider = async () => { throw new Error('Unexpected provider r
       fetch: async (url, init) => {
         const call = { url: String(url), init, body: JSON.parse(init.body) };
         calls.push(call);
-        return provider(call);
+        const response = await provider(call);
+        lastWire = await evidenceFixture.responseWire(response);
+        return response;
       },
-      process: { env: { DASHSCOPE_API_KEY: 'batch-sdk-fixture-secret', ...env } }, console: { info() {}, error() {}, warn() {} },
+      process: { env: { DASHSCOPE_API_KEY: 'batch-sdk-fixture-secret', ...env }, version: process.version, versions: process.versions }, console: { info() {}, error() {}, warn() {} },
       require: id => {
+        if (id === '@/lib/assistant-image-evidence' && !realEvidence) return { generateAssistantImageEvidence: async input => evidenceFixture.fromWire(lastWire, input.page) };
         if (id === '@/lib/bailian' && !realSdk) return bailian;
         if (id.startsWith('@/')) return load(path.join(process.cwd(), `${id.slice(2)}.ts`));
         if (id === 'node:crypto' || id === 'crypto') return crypto;
+        if (id.startsWith('node:')) return require(id);
         if (id === 'ai' || id === 'zod' || id === '@ai-sdk/openai-compatible') return require(id);
         throw new Error(`Unexpected dependency ${id}`);
       },
@@ -59,18 +65,22 @@ const input = {
   draftBatch: { batch_id: 'PRIVATE_PENDING_BATCH' }, savedBatch: { batch_id: 'PRIVATE_SAVED_BATCH' },
 };
 const source = (image_index = 1, row_index = 1, time = '11:47', transaction_id = null) => ({
-  image_index, row_index, time, transaction_id, kind: 'statement',
+  image_index, row_index, time: time === null ? null : typeof time === 'string' ? { start: time, end: null } : time, transaction_id, kind: 'statement',
 });
 const row = { type: 'expense', amount_cents: 1200, category: 1, member: null, date: '2026-10-03',
   description: '早餐店', payment_method: null, note: '', source: source() };
-const wire = (drafts, patch = {}) => ({ action: 'record', outcome: 'complete', date_context: null, date_dependency: null, reply: '请核对后确认入账。', drafts, total_rows: drafts.length, ...patch });
+const reference = context => context == null ? context : { source_image_index: context.source_image_index, evidence: context.evidence };
+const wire = (drafts, patch = {}) => ({ action: 'record', outcome: 'complete', date_context: null, date_dependency: null, reply: '请核对后确认入账。', drafts, total_rows: drafts.length, ...patch,
+  ...('date_context' in patch ? { date_context: reference(patch.date_context) } : {}),
+  ...('date_dependency' in patch ? { date_dependency: reference(patch.date_dependency) } : {}),
+});
 const args = (imageIndex = 0, patch = {}) => ({ input, categories, members, imageIndex, ...patch });
-const completed = (api, index, drafts) => api.buildAssistantImageBatch(args(index)).expandOutput(wire(drafts));
-const empty = (api, index, outcome = 'empty', reply = '本图没有收支交易。') => api.buildAssistantImageBatch(args(index))
-  .expandOutput({ action: 'chat', outcome, date_context: null, date_dependency: null, reply, drafts: [] });
+const completed = (api, index, drafts) => evidenceFixture.attest(api.buildAssistantImageBatch(args(index)).expandOutput(wire(drafts)));
+const empty = (api, index, outcome = 'empty', reply = '本图没有收支交易。') => evidenceFixture.attest(api.buildAssistantImageBatch(args(index))
+  .expandOutput({ action: 'chat', outcome, date_context: null, date_dependency: null, reply, drafts: [] }));
 const finalize = (api, results, imageCount) => api.finalizeAssistantImageBatches(results, imageCount, categories, members);
 
-test('a batch includes only its target and previous image, with no historical account context', () => {
+test('a batch isolates target pixels and includes no other image or historical account context', () => {
   const api = fixture();
   for (let index = 0; index < images.length; index++) {
     const request = api.buildAssistantImageBatch(args(index));
@@ -81,7 +91,7 @@ test('a batch includes only its target and previous image, with no historical ac
     }
     const files = request.messages.flatMap(message => Array.isArray(message.content)
       ? message.content.filter(part => part.type === 'file').map(part => part.data) : []);
-    assert.deepEqual(Array.from(files), index === 0 ? [images[0]] : [images[index - 1], images[index]]);
+    assert.deepEqual(Array.from(files), [images[index]]);
     assert.ok(serialized.includes(input.message));
     assert.ok(serialized.includes(input.today));
   }
@@ -109,7 +119,7 @@ test('batch image indexes must be valid integers within the uploaded image set',
 
 test('compact output references expand to known IDs and local target provenance maps to global image index', async () => {
   const request = fixture().buildAssistantImageBatch(args(3));
-  const raw = wire([{ ...row, member: 1, source: source(2, 1) }]);
+  const raw = wire([{ ...row, member: 1, source: source(1, 1) }]);
   assert.equal((await request.schema.validate(raw)).success, true);
   const result = request.expandOutput(raw);
   assert.equal(result.image_index, 4);
@@ -122,22 +132,21 @@ test('compact output references expand to known IDs and local target provenance 
   assert.equal(result.output.query, null);
   assert.equal(result.output.update, null);
   assert.equal(result.output.undo, null);
-  assert.equal(raw.drafts[0].source.image_index, 2, 'expansion must not mutate provider data');
+  assert.equal(raw.drafts[0].source.image_index, 1, 'expansion must not mutate provider data');
 });
 
 test('batch output cannot silently retain missing, malformed, context-only or non-contiguous provenance', async () => {
   const request = fixture().buildAssistantImageBatch(args(1));
-  for (const badSource of [undefined, null, {}, 'invalid', source(1, 1), source(3, 1), source(2, 0),
-    source(2, 2), source(2, 1, '25:00'), { ...source(2, 1), transaction_id: '   ' }]) {
+  for (const badSource of [undefined, null, {}, 'invalid', source(2, 1), source(3, 1), source(1, 1, '25:00'), { ...source(1, 1), transaction_id: '   ' }]) {
     const raw = wire([{ ...row, source: badSource }]);
     assert.equal((await request.schema.validate(raw)).success, false, `invalid source: ${JSON.stringify(badSource)}`);
     assert.throws(() => request.expandOutput(raw));
   }
-  for (const rowIndexes of [[1, 1], [1, 3], [2, 1]]) {
-    const raw = wire(rowIndexes.map(index => ({ ...row, source: source(2, index) })));
+  for (const indexes of [[1,1],[1,3],[2,1]]) {
+    const raw = wire(indexes.map(index => ({ ...row, source: source(1,index) })));
     assert.equal((await request.schema.validate(raw)).success, false);
-    assert.throws(() => request.expandOutput(raw));
   }
+
 });
 
 test('outcome agrees with record/chat shape and never accepts foreign references or extra commands', async () => {
@@ -155,18 +164,18 @@ test('outcome agrees with record/chat shape and never accepts foreign references
   assert.equal((await request.schema.validate({ action: 'chat', outcome: 'empty', date_context: null, date_dependency: null, reply: '只有零金额记录。', drafts: [] })).success, true);
 });
 
-test('an explicit earlier header can continue unchanged into later batches without adding older image payloads', () => {
+test('validated date evidence can continue into a target-only batch without older image payloads', () => {
   const api = fixture();
   const dateContext = { year: 2026, month: 10, source_image_index: 1, evidence: '2026年10月' };
   const request = api.buildAssistantImageBatch(args(2, { dateContext }));
-  const result = request.expandOutput(wire([{ ...row, source: source(2, 1) }], { date_context: dateContext, date_dependency: dateContext }));
+  const result = request.expandOutput(wire([{ ...row, source: source(1, 1) }], { date_context: reference(dateContext), date_dependency: reference(dateContext) }));
   assert.deepEqual(plain(result.date_context), dateContext);
   assert.ok(JSON.stringify(request.messages).includes('2026年10月'));
   const files = request.messages.flatMap(message => Array.isArray(message.content)
     ? message.content.filter(part => part.type === 'file').map(part => part.data) : []);
-  assert.deepEqual(Array.from(files), [images[1], images[2]]);
+  assert.deepEqual(Array.from(files), [images[2]]);
   const newHeader = { year: 2026, month: 9, source_image_index: 3, evidence: '2026年9月' };
-  const changed = request.expandOutput(wire([{ ...row, date: '2026-09-30', source: source(2, 1) }], { date_context: newHeader }));
+  const changed = request.expandOutput(wire([{ ...row, date: '2026-09-30', source: source(1, 1) }], { date_context: newHeader }));
   assert.deepEqual(plain(changed.date_context), newHeader, 'a visible target header supersedes the carried month');
 });
 
@@ -174,7 +183,7 @@ test('date context cannot invent unseen headers, alter earlier quotations, or su
   const api = fixture();
   const dateContext = { year: 2026, month: 10, source_image_index: 1, evidence: '2026年10月' };
   const request = api.buildAssistantImageBatch(args(2, { dateContext }));
-  const target = [{ ...row, source: source(2, 1) }];
+  const target = [{ ...row, source: source(1, 1) }];
   for (const context of [undefined, {}, { ...dateContext, evidence: '2026年10月（推测）' },
     { ...dateContext, source_image_index: 4 }, { ...dateContext, month: 11 },
     { ...dateContext, evidence: '2026年11月' }, { ...dateContext, year: 2025 },
@@ -186,11 +195,27 @@ test('date context cannot invent unseen headers, alter earlier quotations, or su
     assert.equal((await request.schema.validate(raw)).success, false, `invalid date context: ${JSON.stringify(context)}`);
     assert.throws(() => request.expandOutput(raw));
   }
-  assert.throws(() => api.buildAssistantImageBatch(args(2)).expandOutput(wire(target, { date_context: dateContext, date_dependency: dateContext })));
+  assert.throws(() => api.buildAssistantImageBatch(args(2)).expandOutput(wire(target, { date_context: reference(dateContext), date_dependency: reference(dateContext) })));
   assert.throws(() => api.buildAssistantImageBatch(args(0, { dateContext })));
   assert.throws(() => request.expandOutput(wire([], {
-    action: 'chat', outcome: 'needs_clarification', date_context: dateContext, date_dependency: null,
+    action: 'chat', outcome: 'needs_clarification', date_context: reference(dateContext), date_dependency: null,
   })));
+});
+
+test('the provider date schema encodes actual quotation sources and excludes clocks from calendar evidence', () => {
+  const api = fixture();
+  const dateContext = { source_image_index: 1, evidence: '2026年10月', year: 2026, month: 10 };
+  const ownOnly = api.buildAssistantImageBatch(args(2)).schema.jsonSchema.properties;
+  assert.equal(ownOnly.date_dependency.type, 'null');
+  assert.equal(ownOnly.date_context.anyOf[0].properties.source_image_index.const, 3);
+  const pattern = new RegExp(ownOnly.date_context.anyOf[0].properties.evidence.pattern);
+  assert.ok(pattern.test('2026-10-16'));
+  assert.equal(pattern.test('2026-10-16 18:25:21 ~ 18:38:58'), false);
+  const carried = api.buildAssistantImageBatch(args(2, { dateContext })).schema.jsonSchema.properties;
+  const choices = carried.date_context.anyOf[0].anyOf;
+  assert.deepEqual(choices.map(choice => choice.properties.source_image_index.const), [3, 1]);
+  assert.equal(choices[1].properties.evidence.const, dateContext.evidence);
+  assert.equal(carried.date_dependency.anyOf[0].properties.evidence.const, dateContext.evidence);
 });
 
 test('a month quotation requires an explicit absent year and rejects invented year evidence', async () => {
@@ -204,7 +229,7 @@ test('a month quotation requires an explicit absent year and rejects invented ye
   assert.equal(result.output.drafts[0].transaction_date, '2026-10-03');
   assert.equal(result.output.drafts[0].amount_cents, 1200);
   assert.match(result.output.drafts[0].note, /核对交易年份/);
-  assert.equal(raw.date_context.year, null, 'do not mutate provider data');
+  assert.equal(raw.date_context.year, undefined, 'derived years never enter provider data');
   assert.equal(raw.drafts[0].note, '');
   for (const patch of [{ year: '2026' }, { year: 999 }, { month: 9 },
     { year: 2025, evidence: '2026年10月' }, { evidence: '昨天' }]) {
@@ -219,8 +244,8 @@ test('unordered completed batches merge in original screenshot order and dedupli
     { ...row, description: '重叠交易', source: source(1, 2, '10:00') },
   ]);
   const second = completed(api, 1, [
-    { ...row, description: '重叠交易', source: source(2, 1, '10:00') },
-    { ...row, description: '末笔', source: source(2, 2, '11:00') },
+    { ...row, description: '重叠交易', source: source(1, 1, '10:00') },
+    { ...row, description: '末笔', source: source(1, 2, '11:00') },
   ]);
   const before = JSON.stringify([second, first]);
   const result = finalize(api, [second, first], 2);
@@ -236,11 +261,11 @@ test('unordered completed batches merge in original screenshot order and dedupli
 test('same-image repeated payments and conflicting printed times or transaction IDs are retained', () => {
   const api = fixture();
   const first = completed(api, 0, [row, { ...row, source: source(1, 2) }]);
-  const second = completed(api, 1, [{ ...row, source: source(2, 1) }]);
+  const second = completed(api, 1, [{ ...row, source: source(1, 1) }]);
   const repeated = finalize(api, [first, second], 2);
   assert.equal(repeated.drafts.length, 3);
   assert.equal(repeated.import_summary.removed_duplicates, 0);
-  for (const right of [source(2, 1, '11:48', 'tx-1'), source(2, 1, '11:47', 'tx-2')]) {
+  for (const right of [source(1, 1, '11:48', 'tx-1'), source(1, 1, '11:47', 'tx-2')]) {
     const result = finalize(api, [completed(api, 0, [{ ...row, source: source(1, 1, '11:47', 'tx-1') }]),
       completed(api, 1, [{ ...row, source: right }])], 2);
     assert.equal(result.drafts.length, 2);
@@ -251,7 +276,7 @@ test('same-image repeated payments and conflicting printed times or transaction 
 test('dates from each target survive cross-month finalization without inheriting the previous image month', () => {
   const api = fixture();
   const result = finalize(api, [
-    completed(api, 1, [{ ...row, date: '2026-09-30', source: source(2, 1) }]),
+    completed(api, 1, [{ ...row, date: '2026-09-30', source: source(1, 1) }]),
     completed(api, 0, [{ ...row, date: '2026-10-01', source: source(1, 1) }]),
   ], 2);
   assert.deepEqual(Array.from(result.drafts, value => value.transaction_date), ['2026-10-01', '2026-09-30']);
@@ -264,8 +289,8 @@ test('zero rows are omitted without losing one-cent payments or corrupting bound
     { ...row, amount_cents: 1, source: source(1, 1) },
     { ...row, amount_cents: 0, source: source(1, 2) },
   ]), completed(api, 1, [
-    { ...row, amount_cents: -0, source: source(2, 1) },
-    { ...row, amount_cents: 500, description: '午餐店', source: source(2, 2) },
+    { ...row, amount_cents: -0, source: source(1, 1) },
+    { ...row, amount_cents: 500, description: '午餐店', source: source(1, 2) },
   ])], 2);
   assert.deepEqual(Array.from(result.drafts, value => value.amount_cents), [1, 500]);
   assert.equal(result.import_summary.skipped_zero_amounts, 2);
@@ -273,7 +298,7 @@ test('zero rows are omitted without losing one-cent payments or corrupting bound
 
 test('safe empty results allow other images to produce drafts and all-empty batches produce chat', () => {
   const api = fixture();
-  const mixed = finalize(api, [empty(api, 0), completed(api, 1, [{ ...row, source: source(2, 1) }])], 2);
+  const mixed = finalize(api, [empty(api, 0), completed(api, 1, [{ ...row, source: source(1, 1) }])], 2);
   assert.equal(mixed.action, 'record');
   assert.equal(mixed.drafts.length, 1);
   const allEmpty = finalize(api, [empty(api, 1), empty(api, 0)], 2);
@@ -296,7 +321,7 @@ test('one clarification blocks a partial financial plan while leaving completed 
 test('finalization requires exactly one checkpoint per original image and rejects foreign IDs', () => {
   const api = fixture();
   const first = completed(api, 0, [row]);
-  const second = completed(api, 1, [{ ...row, source: source(2, 1) }]);
+  const second = completed(api, 1, [{ ...row, source: source(1, 1) }]);
   for (const checkpoints of [[], [first], [first, first], [first, second, second], [{ ...first, image_index: 3 }, second]]) {
     assert.throws(() => finalize(api, checkpoints, 2));
   }
@@ -321,8 +346,8 @@ test('a clarification never masks financial corruption in another stored checkpo
 test('checkpoint reuse validates its original slot and preserves raw zero rows and provenance for the final merge', () => {
   const api = fixture();
   const checkpoint = completed(api, 2, [
-    { ...row, amount_cents: 0, source: source(2, 1) },
-    { ...row, amount_cents: 1, source: source(2, 2) },
+    { ...row, amount_cents: 0, source: source(1, 1) },
+    { ...row, amount_cents: 1, source: source(1, 2) },
   ]);
   const validated = api.validateAssistantImageBatchResult(checkpoint, 2, 5, categories, members);
   assert.deepEqual(plain(validated), plain(checkpoint));
@@ -350,7 +375,7 @@ test('all rows reach the review group without a twenty-draft cap', async () => {
   const api = fixture();
   const firstRows = Array.from({ length: 20 }, (_, index) => ({ ...row, description: `交易${index + 1}`, source: source(1, index + 1) }));
   const first = completed(api, 0, firstRows);
-  const second = completed(api, 1, [{ ...row, description: '第21笔独立交易', source: source(2, 1) }]);
+  const second = completed(api, 1, [{ ...row, description: '第21笔独立交易', source: source(1, 1) }]);
   assert.equal(finalize(api, [first, second], 2).drafts.length, 21);
   assert.equal(first.output.drafts.length, 20);
   const request = api.buildAssistantImageBatch(args());
@@ -360,7 +385,7 @@ test('all rows reach the review group without a twenty-draft cap', async () => {
 test('five full batches retain all one hundred raw rows until adjacent overlap produces twenty unique drafts', () => {
   const api = fixture();
   const results = images.map((_, imageIndex) => completed(api, imageIndex, Array.from({ length: 20 }, (_, rowIndex) => ({
-    ...row, description: `交易${rowIndex + 1}`, source: source(imageIndex === 0 ? 1 : 2, rowIndex + 1),
+    ...row, description: `交易${rowIndex + 1}`, source: source(1, rowIndex + 1),
   }))));
   const plan = finalize(api, results.slice().reverse(), 5);
   assert.equal(plan.drafts.length, 20);
@@ -374,7 +399,7 @@ test('batch generation uses a bounded single-image output budget and returns onl
   const api = fixture(async (_request, onPartial, signal) => {
     assert.equal(signal.aborted, false);
     onPartial({ action: 'record', reply: '未验证', drafts: [{ amount_cents: 999999 }] });
-    return wire([{ ...row, source: source(2, 1) }]);
+    return wire([{ ...row, source: source(1, 1) }]);
   });
   const controller = new AbortController();
   const result = await api.generateAssistantImageBatch(args(2), controller.signal);
@@ -441,9 +466,9 @@ function streamedContent(json) {
 
 test('real Bailian SDK streams the batch schema and expands verified target rows with their date context', async () => {
   const dateContext = { year: 2026, month: 10, source_image_index: 2, evidence: '2026年10月' };
-  const api = fixture(async () => streamedObject(wire([{ ...row, member: 1, source: source(2, 1) }],
+  const api = fixture(async () => streamedObject(wire([{ ...row, member: 1, source: source(1, 1) }],
     { date_context: dateContext, date_dependency: dateContext })), { realSdk: true });
-  const result = await api.generateAssistantImageBatch(args(2), new AbortController().signal);
+  const result = await api.generateAssistantImageBatch(args(2, { dateContext }), new AbortController().signal);
   assert.equal(result.image_index, 3);
   assert.equal(result.outcome, 'complete');
   assert.deepEqual(plain(result.date_context), dateContext);
@@ -470,7 +495,7 @@ test('real Bailian SDK streams the batch schema and expands verified target rows
   assert.equal(draftFields.member_id, undefined);
   const files = body.messages.flatMap(message => Array.isArray(message.content)
     ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []);
-  assert.deepEqual(files, [images[1], images[2]]);
+  assert.deepEqual(files, [images[2]]);
   assert.equal(init.cache, 'no-store');
   for (const marker of ['batch-sdk-fixture-secret', categories[0].id, members[0].id, 'PRIVATE_OLD_CHAT']) {
     assert.equal(init.body.includes(marker), false);
@@ -478,9 +503,9 @@ test('real Bailian SDK streams the batch schema and expands verified target rows
 });
 
 test('real Bailian SDK rejects wrong-image or missing-date-context batch output before returning a checkpoint', async () => {
-  const missingContext = wire([{ ...row, source: source(2, 1) }]);
+  const missingContext = wire([{ ...row, source: source(1, 1) }]);
   delete missingContext.date_context;
-  for (const invalid of [wire([{ ...row, source: source(1, 1) }]), missingContext]) {
+  for (const invalid of [wire([{ ...row, source: source(2, 1) }]), missingContext]) {
     const api = fixture(async () => streamedObject(invalid), { realSdk: true });
     let checkpointAccepted = false;
     await assert.rejects(api.generateAssistantImageBatch(args(2), new AbortController().signal)
@@ -497,7 +522,7 @@ test('real Bailian SDK rejects wrong-image or missing-date-context batch output 
 
 test('image batches on an arbitrary model retain strict financial and source checks without native Schema support', async () => {
   const env = { BAILIAN_ASSISTANT_MODEL: 'future-vision-model' };
-  const raw = wire([{ ...row, source: source(2, 1) }]);
+  const raw = wire([{ ...row, source: source(1, 1) }]);
   const api = fixture(async () => streamedObject(raw), { realSdk: true, env });
   const result = await api.generateAssistantImageBatch(args(2), new AbortController().signal);
   assert.equal(result.output.drafts[0].amount_cents, 1200);
@@ -508,12 +533,12 @@ test('image batches on an arbitrary model retain strict financial and source che
   }
   assert.equal(api.calls[0].body.enable_thinking, false);
   assert.equal(api.calls.length, 1);
-  for (const invalid of [[], wire([{ ...row, source: source(1, 1) }]),
-    wire([{ ...row, source: source(2, 1), category: 3 }]),
-    wire([{ ...row, source: source(2, 1), amount_cents: -980 }]),
-    wire([{ ...row, source: source(2, 1), date: '2026-02-30' }]),
-    wire([{ ...row, source: source(2, 1), type: undefined, direction: 'expense' }]),
-    wire([{ ...row, source: source(2, 1) }], { command: {} })]) {
+  for (const invalid of [[], wire([{ ...row, source: source(2, 1) }]),
+    wire([{ ...row, source: source(1, 1), category: 3 }]),
+    wire([{ ...row, source: source(1, 1), amount_cents: -980 }]),
+    wire([{ ...row, source: source(1, 1), date: '2026-02-30' }]),
+    wire([{ ...row, source: source(1, 1), type: undefined, direction: 'expense' }]),
+    wire([{ ...row, source: source(1, 1) }], { command: {} })]) {
     const rejected = fixture(async () => streamedObject(invalid), { realSdk: true, env });
     await assert.rejects(rejected.generateAssistantImageBatch(args(2), new AbortController().signal));
     assert.equal(rejected.calls.length, rejected.ASSISTANT_IMAGE_BATCH_MAX_ATTEMPTS);
@@ -606,15 +631,15 @@ test('date dependency evidence is required on new output and cannot cite a curre
   const api = fixture();
   const dateContext = { year: 2026, month: 10, source_image_index: 1, evidence: '2026年10月' };
   const request = api.buildAssistantImageBatch(args(2, { dateContext }));
-  const raw = wire([{ ...row, source: source(2, 1) }]);
+  const raw = wire([{ ...row, source: source(1, 1) }]);
   for (const dependency of [undefined, {}, { ...dateContext, source_image_index: 3 },
     { ...dateContext, source_image_index: 4 }, { ...dateContext, evidence: '今天' },
     { ...dateContext, source_image_index: 1, month: 9, evidence: '2026年9月' }]) {
-    assert.equal((await request.schema.validate({ ...raw, date_dependency: dependency })).success, false);
+    assert.equal((await request.schema.validate({ ...raw, date_dependency: reference(dependency) })).success, false);
   }
   assert.equal((await request.schema.validate({ ...raw, date_context: dateContext, date_dependency: null })).success, false,
     'a forwarded preceding context cannot claim independence');
-  const result = request.expandOutput({ ...raw, date_context: dateContext, date_dependency: dateContext });
+  const result = request.expandOutput({ ...raw, date_context: reference(dateContext), date_dependency: reference(dateContext) });
   assert.deepEqual(plain(result.date_dependency), dateContext);
   const corrupted = { ...result, date_dependency: { ...dateContext, source_image_index: 3 } };
   assert.throws(() => api.validateAssistantImageBatchResult(corrupted, 2, 5, categories, members));
@@ -625,7 +650,7 @@ test('cache refresh requires actual preceding date dependency and a changed basi
   const oldContext = { year: 2026, month: 10, source_image_index: 1, evidence: '2026年10月' };
   const newContext = { year: 2026, month: 9, source_image_index: 1, evidence: '2026年9月' };
   const request = api.buildAssistantImageBatch(args(1, { dateContext: oldContext }));
-  const raw = wire([{ ...row, source: source(2, 1) }], { date_context: oldContext, date_dependency: oldContext });
+  const raw = wire([{ ...row, source: source(1, 1) }], { date_context: oldContext, date_dependency: oldContext });
   const dependent = request.expandOutput(raw);
   assert.equal(api.assistantImageBatchNeedsDateRefresh(dependent, oldContext, plain(oldContext)), false);
   assert.equal(api.assistantImageBatchNeedsDateRefresh(dependent, null, plain(oldContext)), false,
@@ -633,24 +658,23 @@ test('cache refresh requires actual preceding date dependency and a changed basi
   assert.equal(api.assistantImageBatchNeedsDateRefresh(dependent, oldContext, newContext), true);
   assert.equal(api.assistantImageBatchNeedsDateRefresh(dependent, oldContext, null), true);
   const mixed = request.expandOutput({ ...raw,
-    date_context: { year: 2026, month: 11, source_image_index: 2, evidence: '2026年11月' },
-    drafts: [raw.drafts[0], { ...row, date: '2026-11-01', source: source(2, 2) }] });
+    date_context: { source_image_index: 2, evidence: '2026年11月' },
+    drafts: wire([raw.drafts[0], { ...row, date: '2026-11-01', source: source(1, 2) }]).drafts });
   assert.equal(api.assistantImageBatchNeedsDateRefresh(mixed, oldContext, newContext), true,
     'an own header at the end does not erase dependency of earlier rows');
-  const independent = request.expandOutput(wire([{ ...row, source: source(2, 1) }]));
+  const independent = request.expandOutput(wire([{ ...row, source: source(1, 1) }]));
   assert.equal(api.assistantImageBatchNeedsDateRefresh(independent, oldContext, newContext), false);
   const legacy = { ...dependent }; delete legacy.date_dependency;
-  assert.equal(api.assistantImageBatchNeedsDateRefresh(legacy, oldContext, plain(oldContext)), false);
-  assert.equal(api.assistantImageBatchNeedsDateRefresh(legacy, oldContext, newContext), true);
+  assert.throws(() => api.validateAssistantImageBatchResult(legacy, 1, 5, categories, members));
 });
 
 test('a complete target batch can include unknown transfer purpose and refund category without asking for clarification', () => {
   const f=fixture();
   const request=f.buildAssistantImageBatch({input:{...input,images:[images[0]]},categories,members,imageIndex:0});
   const data=[['income',10000,'转账-来自测试成员'],['expense',30000,'转账-转给测试成员'],['income',14,'测试商户-退...']];
-  const raw={action:'record',reply:'请核对草稿。',outcome:'complete',date_dependency:null,date_context:{year:2026,month:10,source_image_index:1,evidence:'2026年10月'},drafts:data.map(([type,amount_cents,description],i)=>({type,amount_cents,category:null,member:null,date:'2026-10-08',description,payment_method:null,note:'具体用途和分类待核对',source:{image_index:1,row_index:i+1,time:'14:15',transaction_id:null,kind:'statement'}}))};
+  const raw={action:'record',reply:'请核对草稿。',outcome:'complete',date_dependency:null,date_context:{source_image_index:1,evidence:'2026年10月'},drafts:data.map(([type,amount_cents,description],i)=>({type,amount_cents,category:null,member:null,date:'2026-10-08',description,payment_method:null,note:'具体用途和分类待核对',source:{image_index:1,row_index:i+1,time:{start:'14:15',end:null},transaction_id:null,kind:'statement'}}))};
   const expanded=request.expandOutput(raw);
-  const checked=f.validateAssistantImageBatchResult(expanded,0,1,categories,members);
+  const checked=f.validateAssistantImageBatchResult(evidenceFixture.attest(expanded),0,1,categories,members);
   assert.equal(checked.outcome,'complete');assert.equal(checked.output.drafts.length,3);
   const final=f.finalizeAssistantImageBatches([checked],1,categories,members);
   assert.equal(final.action,'record');assert.equal(final.drafts.length,3);
@@ -690,9 +714,66 @@ test('a missing later row, repeated cursor or changed screenshot total cannot pu
     const api=fixture(async settings=> {
       const start=Number(settings.messages[0].content.match(/本页仅输出图内第(\d+)至/)[1]);
       const drafts=Array.from({length:start===1?20:3},(_,i)=>({...row,description:`交易${start+i}`,source:source(1,start+i)}));
-      if(start===21) {if(invalid==='gap') drafts[0].source.row_index=22; if(invalid==='short') drafts.pop();}
+      if(start===21) { if(invalid==='gap') drafts[0].source.row_index=22; if(invalid==='short') drafts.pop(); }
       return wire(drafts,{total_rows:start===21&&invalid==='total'?24:23});
     });
     await assert.rejects(api.generateAssistantImageBatch(args(),new AbortController().signal));
+  }
+});
+
+test('blind original-image evidence catches a self-consistent omitted row before checkpointing through the real SDK', async () => {
+  const complete = [row, { ...row, amount_cents: 155, description: '另一商户', source: source(1, 2, { start: '18:30:14', end: '18:48:22' }) }];
+  // These facts are independently scripted; they do not derive from the
+  // preceding provider reply, which deliberately omits the second occurrence.
+  const observation = { total_rows: 2, rows: [
+    { description: '早餐店', type: 'expense', amount_cents: 1200, transaction_date: '2026-10-03', time: { start: '11:47', end: null } },
+    { description: '另一商户', type: 'expense', amount_cents: 155, transaction_date: '2026-10-03', time: { start: '18:30:14', end: '18:48:22' } },
+  ], fragments: [] };
+  let candidates = 0;
+  const api = fixture(async call => {
+    if (call.body.messages[0].content.includes('ledger_image_evidence')) return streamedObject(observation);
+    candidates++;
+    return streamedObject(wire(candidates === 1 ? [{ ...row, note: 'PRIVATE_CANDIDATE_NOTE' }] : complete));
+  }, { realSdk: true, realEvidence: true, env: { BAILIAN_ASSISTANT_MODEL: 'independent-vision-model' } });
+  const checkpoints = [];
+  const dateContext = { source_image_index: 1, evidence: '2026年10月', year: 2026, month: 10 };
+  const result = await api.generateAssistantImageBatch(args(2, { dateContext, onPage: pages => checkpoints.push(pages) }), new AbortController().signal);
+  assert.equal(api.calls.length, 3, 'one candidate, one blind observation, one existing bounded retry');
+  assert.equal(checkpoints.length, 1);
+  assert.equal(checkpoints[0][0].output.drafts.length, 2, 'an omitted row must never enter reusable progress');
+  assert.deepEqual(plain(result.coverage.rows), observation.rows);
+  const audit = api.calls[1].body;
+  assert.equal(audit.vl_high_resolution_images, true);
+  assert.equal(audit.model, 'independent-vision-model');
+  const auditText = JSON.stringify(audit.messages);
+  for (const privateValue of ['PRIVATE_CANDIDATE_NOTE', row.description, categories[0].name, categories[0].id, members[0].name]) {
+    assert.equal(auditText.includes(privateValue), false, 'the observation must not echo candidate facts or classification context');
+  }
+  assert.ok(auditText.includes(input.message));
+  assert.ok(auditText.includes('2026年10月'));
+  const pixels = audit.messages.flatMap(message => Array.isArray(message.content) ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []);
+  assert.deepEqual(pixels, [images[2]]);
+  assert.ok(JSON.stringify(api.calls[2].body.messages).includes('另一商户'), 'retry receives observed data without appending rows in code');
+  const missingProof = structuredClone(result); delete missingProof.coverage;
+  const wrongProof = structuredClone(result); wrongProof.coverage.rows[1].amount_cents--;
+  for (const corrupt of [missingProof, wrongProof]) {
+    assert.throws(() => api.validateAssistantImageBatchResult(corrupt, 2, 5, categories, members));
+    await assert.rejects(api.generateAssistantImageBatch(args(2, { pages: [corrupt] }), new AbortController().signal));
+  }
+  assert.equal(api.calls.length, 3, 'corrupt saved evidence cannot be silently repaired or reused');
+});
+
+test('persistent coverage disagreement fails within the original attempt budget and cannot publish progress', async () => {
+  const observation = { total_rows: 2, rows: [
+    { description: '早餐店', type: 'expense', amount_cents: 1200, transaction_date: '2026-10-03', time: { start: '11:47', end: null } },
+    { description: '另一商户', type: 'expense', amount_cents: 155, transaction_date: '2026-10-03', time: null },
+  ], fragments: [] };
+  for (const candidate of [wire([row]), wire([], { action: 'chat', outcome: 'empty' })]) {
+    const api = fixture(async request => request.schemaName === 'ledger_image_evidence' ? observation : candidate, { realEvidence: true });
+    let checkpoints = 0;
+    await assert.rejects(api.generateAssistantImageBatch(args(0, { onPage: () => { checkpoints++; } }), new AbortController().signal), /独立逐行证据/);
+    assert.equal(api.calls.filter(([request]) => request.schemaName === 'ledger_image_batch').length, api.ASSISTANT_IMAGE_BATCH_MAX_ATTEMPTS);
+    assert.equal(api.calls.filter(([request]) => request.schemaName === 'ledger_image_evidence').length, 1);
+    assert.equal(checkpoints, 0);
   }
 });

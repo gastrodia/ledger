@@ -1,6 +1,6 @@
 export const BRAND_NAME = "知余";
 export const BRAND_TAGLINE = "收支有数，生活有余。";
-export const BRAND_POSITIONING = "你的个人财务 Agent";
+export const BRAND_POSITIONING = "你的家庭财务 Agent";
 export const BRAND_DESCRIPTION = `${BRAND_POSITIONING}。用文字、语音或截图整理收支、查询账目，处理人情与借还。`;
 export const BRAND_COLOR = "#6257e8";
 export const BRAND_MARK_COLOR = "#faf8f3";

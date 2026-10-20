@@ -2,6 +2,7 @@ import { generateText, Output, streamText, wrapLanguageModel, type FlexibleSchem
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { structuredOutputMiddleware } from "@/lib/structured-output";
 import { AssistantAgentStepError } from "@/lib/assistant-agent-step";
+import { observeAiConnection } from "@/lib/ai-network-diagnostics";
 
 // Server-side only. Never return this configuration or provider payloads to the client.
 export const BAILIAN_SUMMARY_MODEL = "qwen3.8-max";
@@ -106,6 +107,7 @@ export type BailianRequest = {
   // Optional server-generated correlation ID; never forwarded to the provider.
   telemetryId?: string;
   thinking?: boolean;
+  imageDetail?: "high";
   reasoningEffort?: string;
   asrOptions?: { language?: string; enable_itn?: boolean };
   onUsage?: (usage: LanguageModelUsage) => void;
@@ -207,10 +209,13 @@ function requestSettings(request: BailianRequest, operation: BailianOperation, e
   let transportError: unknown, upstreamStatus: number | undefined, responseHeadersMs: number | undefined;
   const provider = createOpenAICompatible({
     name: "bailian", ...config, supportsStructuredOutputs: false, includeUsage: true,
-    transformRequestBody: transformBailianBody,
+    transformRequestBody: body => ({ ...transformBailianBody(body),
+      ...(request.imageDetail === "high" ? { vl_high_resolution_images: true } : {}),
+    }),
     fetch: async (input, init) => {
       let response: Response;
-      try { response = await fetch(input, { ...init, cache: "no-store" }); }
+      try { response = await observeAiConnection({ endpointHost: new URL(config.baseURL).hostname, telemetryId, model: request.model, operation },
+        () => fetch(input, { ...init, cache: "no-store" })); }
       catch (error) { transportError = error; throw error; }
       upstreamStatus = response.status;
       responseHeadersMs = Date.now() - startedAt;

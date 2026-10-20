@@ -156,17 +156,12 @@ test('single-plan multimodal wrappers are normalized but multiple plans are reje
   assert.throws(() => helper.validatePlan([plan, plan], categories, members, crypto.randomUUID));
 });
 
-test('SDK schema keeps valid financial rows when optional image provenance is malformed, so merger can warn without deleting', async () => {
+test('SDK schema rejects malformed supplied image provenance without discarding its evidence', async () => {
   for (const source of [{ image_index: 0, row_index: 1, time: '11:47', transaction_id: null, kind: 'statement' },
     { image_index: 1, row_index: 1.2, time: '11:47', transaction_id: null, kind: 'statement' },
     { image_index: 1, row_index: 1, time: '11:47', transaction_id: null, kind: 'invented' }]) {
     const parsed = await output.ASSISTANT_OUTPUT_SCHEMA.validate({ ...plan, update: null, drafts: [{ ...row, source }, { ...row, source }] });
-    assert.equal(parsed.success, true);
-    assert.equal(parsed.value.drafts[0].source, null);
-    const merged = imageImport.mergeAssistantImageImport(parsed.value, 2);
-    assert.equal(merged.summary.removed_duplicates, 0);
-    assert.equal(merged.summary.retained_count, 2);
-    assert.equal(merged.summary.review_required, true);
+    assert.equal(parsed.success, false);
   }
   const invalidMoney = await output.ASSISTANT_OUTPUT_SCHEMA.validate({ ...plan, drafts: [{ ...row, amount_cents: 12.5, source: 'bad' }] });
   assert.equal(invalidMoney.success, false);
@@ -213,10 +208,12 @@ test('PCM upload validation enforces mono 16kHz, exact header lengths and the 60
 
 function routes({ session = { userId: 'owner' }, provider = JSON.stringify(plan), textProvider = provider, providerError, result = [] } = {}) {
   const calls = [], queries = [], transactions = [];
+  let lastWire;
   const sql = async (parts, ...values) => { queries.push({ text: parts.join('?'), values }); return parts.join('').includes('FROM categories') ? categories : members; };
   sql.query = async (text, values) => { queries.push({ text, values }); return []; };
   sql.transaction = async statements => { transactions.push(statements); return [[], [], result]; };
   const deps = {
+    '@/lib/assistant-image-evidence': { generateAssistantImageEvidence: async input => require('./helpers/image-evidence.cjs').fromWire(lastWire, input.page) },
     'next/server': { NextResponse }, 'node:crypto': crypto,
     '@/lib/auth': { getSession: async () => session }, '@/lib/ledger-event-schema': { ensureCashflowSchema: async () => {} },
       '@/lib/db': { sql }, '@/lib/assistant': helper,
@@ -226,8 +223,8 @@ function routes({ session = { userId: 'owner' }, provider = JSON.stringify(plan)
     '@/lib/assistant-schema': { ensureAssistantSchema: async () => {} }, '@/lib/assistant-audio': audio,
     '@/lib/bailian': { BAILIAN_ASSISTANT_MODEL: 'qwen3.8-max', BAILIAN_SUMMARY_MODEL: 'qwen3.8-max', BAILIAN_ASR_MODEL: 'qwen3-asr-flash',
       BailianError: class extends Error {}, bailianConfig: () => {}, bailianFailure: () => ({ status: 502, message: '服务暂不可用' }),
-      bailianObject: async (...args) => { calls.push(args); if (providerError) throw providerError; return adaptProvider(args[0], JSON.parse(provider)); },
-      bailianObjectStream: async (...args) => { calls.push(args); if (providerError) throw providerError; return adaptProvider(args[0], JSON.parse(provider)); },
+      bailianObject: async (...args) => { calls.push(args); if (providerError) throw providerError; return lastWire = adaptProvider(args[0], JSON.parse(provider)); },
+      bailianObjectStream: async (...args) => { calls.push(args); if (providerError) throw providerError; return lastWire = adaptProvider(args[0], JSON.parse(provider)); },
       bailianText: async (...args) => { calls.push(args); if (providerError) throw providerError; return textProvider; } },
   };
   const globals = { process: { env: {} } };
@@ -296,8 +293,8 @@ test('multiple screenshots are read as numbered targets in separate internal req
   assert.match(content[1].text, /source.image_index=1/);
   assert.equal(content[2].data, images[0]);
   const second = f.calls[1][0].messages.at(-1).content;
-  assert.match(second[3].text, /source.image_index=2/);
-  assert.equal(second[4].data, images[1]);
+  assert.match(second[1].text, /原始第2张.*source.image_index=1/);
+  assert.equal(second[2].data, images[1]);
   assert.equal(f.calls.length, 2);
   assert.equal(f.transactions.length, 0);
 });
@@ -392,7 +389,7 @@ test('invalid screenshot references, amounts and old-operation outputs never bec
 });
 
 test('compact screenshot provenance still deduplicates adjacent overlap before issuing pending drafts', async () => {
-  const source = (image_index, row_index, time) => ({ image_index, row_index, time, transaction_id: null, kind: 'statement' });
+  const source = (image_index, row_index, time) => ({ image_index, row_index, time: { start: time, end: null }, transaction_id: null, kind: 'statement' });
   const drafts = [{ ...row, description: '早餐', source: source(1, 1, '08:00') },
     { ...row, description: '午餐', source: source(1, 2, '12:00') },
     { ...row, description: '午餐', source: source(2, 1, '12:00') },

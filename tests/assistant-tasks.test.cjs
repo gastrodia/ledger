@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const crypto = require('node:crypto');
+const evidenceFixture = require('./helpers/image-evidence.cjs');
 const { NextRequest, NextResponse } = require('next/server');
 
 const id = value => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -21,7 +22,7 @@ const imageBatch = settings => {
   const localIndex = Number(label.match(/source\.image_index=(\d+)/)[1]);
   const targetIndex = Number(label.match(/原始第(\d+)张/)[1]);
   return { ...imageRecord, outcome: 'complete', date_context: null, date_dependency: null, drafts: imageRecord.drafts.map(value => ({ ...value, description: `午餐 ${targetIndex}`,
-    source: { image_index: localIndex, row_index: 1, time: '12:00', transaction_id: null, kind: 'statement' } })) };
+    source: { image_index: localIndex, row_index: 1, time: { start: '12:00', end: null }, transaction_id: null, kind: 'statement' } })) };
 };
 const chat = { action: 'chat', reply: '可以把收支发给我。', drafts: [], query: null };
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -60,16 +61,18 @@ function loader(dependencies, globals = {}) {
 
 function fixture({ sql, session = { userId: 'owner' }, provider = {}, extraDependencies = {} } = {}) {
   const background = [], paidCalls = [];
+  let lastWire;
   const database = sql || (() => assert.fail('invalid requests must not query the database'));
   database.query ||= async () => assert.fail('invalid requests must not query the database');
   class BailianError extends Error {
     constructor(status, code) { super('provider failure'); this.status = status; this.code = code; }
   }
-  const invoke = fn => async (...args) => { paidCalls.push(args); const output = await fn(...args); return args[0].schemaName === 'ledger_image_batch' && output && Array.isArray(output.drafts) ? { ...output, total_rows: output.total_rows ?? output.drafts.length } : output; };
+  const invoke = fn => async (...args) => { paidCalls.push(args); const output = await fn(...args); if(args[0].schemaName === 'ledger_image_batch') lastWire = output; return args[0].schemaName === 'ledger_image_batch' && output && Array.isArray(output.drafts) ? { ...output, total_rows: output.total_rows ?? output.drafts.length, ...Object.fromEntries(['date_context','date_dependency'].map(key => [key, output[key] == null ? output[key] : {source_image_index: output[key].source_image_index, evidence: output[key].evidence}])) } : output; };
   const pendingPlans = new Map();
   let latestRecord = record;
   let scriptedModel;
   const load = loader({
+    '@/lib/assistant-image-evidence': { generateAssistantImageEvidence: async input => evidenceFixture.fromWire(lastWire, input.page) },
     '@/lib/assistant-task-dispatch': { runAndContinueAssistantTask: async (...args) => { await load('lib/assistant-tasks.ts').runAssistantTask(...args); } },
     'next/server': { NextResponse, after: callback => background.push(callback) },
     ai: require('ai'), zod: require('zod'),
@@ -680,7 +683,7 @@ if (PGlite) {
   test('real PostgreSQL: reverse-overlap merge failure retries saved 24-row checkpoints without another model request', async t => {
     const starts = [9, 3, 0];
     const entries = Array.from({ length: 17 }, (_, index) => ({ ...draft, description: `交易${index}`, amount_cents: 1000 + index,
-      source: { image_index: 1, row_index: 1, time: `12:${String(index).padStart(2, '0')}`, transaction_id: null, kind: 'statement' } }));
+      source: { image_index: 1, row_index: 1, time: { start: `12:${String(index).padStart(2, '0')}`, end: null }, transaction_id: null, kind: 'statement' } }));
     const f = await databaseFixture(t, { provider: { bailianObjectStream: async settings => {
       const output = imageBatch(settings);
       const target = Number(output.drafts[0].description.split(' ')[1]) - 1;
@@ -693,8 +696,8 @@ if (PGlite) {
     const checkpoint = (await f.db.query('SELECT image_checkpoint FROM assistant_tasks')).rows[0].image_checkpoint;
     // Reproduce a pre-fix terminal task: all three targets are valid and saved,
     // but finalization rejected the unmerged 24 visible rows.
-    checkpoint.results[2] = { ...checkpoint.results[1], image_index: 3, output: { ...checkpoint.results[1].output,
-      drafts: entries.slice(0, 8).map((entry, index) => ({ ...entry, source: { ...entry.source, image_index: 3, row_index: index + 1 } })) } };
+    checkpoint.results[2] = evidenceFixture.attest({ ...checkpoint.results[1], image_index: 3, output: { ...checkpoint.results[1].output,
+      drafts: entries.slice(0, 8).map((entry, index) => ({ ...entry, source: { ...entry.source, image_index: 3, row_index: index + 1 } })) } });
     await f.db.query(`UPDATE assistant_tasks SET image_checkpoint=$1::jsonb,status='failed',run_token=NULL,lease_until=NULL,
       image_progress=$2::jsonb,error='一次最多识别20笔，请分批输入。'`, [JSON.stringify(checkpoint),
       JSON.stringify({ total: 3, completed: 3, active: [], failed: [], stage: 'merging' })]);
@@ -828,7 +831,7 @@ if (PGlite) {
       const target = Number(output.drafts[0].description.split(' ')[1]);
       const context = { year: 2026, month: target < 3 ? 10 : 9,
         source_image_index: target < 3 ? target : 3, evidence: target < 3 ? '2026年10月' : '2026年9月' };
-      if (target >= 4) assert.match(settings.messages[0].content, /已完成前图的日期标题引用：.*"month":9.*"source_image_index":3/);
+      if (target >= 4) assert.match(settings.messages[0].content, /已完成前图的日期标题引用：.*"source_image_index":3.*2026年9月/);
       output.date_context = context;
       output.date_dependency = target >= 4 ? context : null;
       output.drafts[0].date = target < 3 ? '2026-10-03' : '2026-09-30';
@@ -869,13 +872,14 @@ if (PGlite) {
     assert.equal((await f.tasks.getAssistantTask('owner', taskId)).status, 'succeeded');
   });
 
-  test('real PostgreSQL: a recovered first image preserves dependent targets when their actual visual date basis is unchanged', async t => {
+  test('real PostgreSQL: a missing preceding quotation cannot become a date dependency and is re-read after recovery', async t => {
     let failFirst = true;
     const calls = [], basis = { year: 2026, month: 10, source_image_index: 1, evidence: '2026年10月' };
     const f = await databaseFixture(t, { provider: { bailianObjectStream: async settings => {
       const output = imageBatch(settings), target = Number(output.drafts[0].description.split(' ')[1]);
       calls.push(target);
       if (target === 1 && failFirst) throw new Error('network');
+      if (target === 2 && failFirst) return { action: 'chat', reply: '缺少可靠的前图日期依据', drafts: [], outcome: 'needs_clarification', date_context: null, date_dependency: null };
       if (target <= 2) {
         output.date_context = basis;
         output.date_dependency = target === 1 ? null : basis;
@@ -887,45 +891,46 @@ if (PGlite) {
     while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
     const before = (await f.db.query('SELECT image_checkpoint FROM assistant_tasks')).rows[0].image_checkpoint;
     assert.equal(before.contextInputs['2'], null);
-    assert.deepEqual(before.results[1].date_dependency, basis);
+    assert.equal(before.results[1].outcome, 'needs_clarification');
+    assert.equal(before.results[1].date_dependency, null);
     failFirst = false;
     await f.tasks.changeAssistantTask('owner', taskId, 'retry', 1);
     continuation = await f.tasks.runAssistantTask('owner', taskId);
     while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
-    assert.deepEqual(calls, [1, 2, 3, 1]);
+    assert.deepEqual(calls, [1, 2, 3, 1, 2]);
     const saved = await f.tasks.getAssistantTask('owner', taskId);
     assert.equal(saved.status, 'succeeded');
     assert.equal(saved.result.drafts.length, 3);
     const draftIds = saved.result.drafts.map(row => row.id);
     await f.tasks.runAssistantTask('owner', taskId);
     assert.deepEqual(plain((await f.tasks.getAssistantTask('owner', taskId)).result.drafts.map(row => row.id)), plain(draftIds));
-    assert.deepEqual(calls, [1, 2, 3, 1]);
+    assert.deepEqual(calls, [1, 2, 3, 1, 2]);
     assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
   });
 
   test('real PostgreSQL: changed dates invalidate only actual dependencies, including mixed rows before a new own header', async t => {
     for (const resetBoundary of [false, true]) {
-      let failFirst = true;
+      let failThird = true;
       const calls = [], oldBasis = { year: 2026, month: 10, source_image_index: 1, evidence: '2026年10月' };
       const newBasis = { ...oldBasis, month: 9, evidence: '2026年9月' };
       const ownBasis = { year: 2026, month: 11, source_image_index: 2, evidence: '2026年11月' };
       const f = await databaseFixture(t, { provider: { bailianObjectStream: async settings => {
         const output = imageBatch(settings), target = Number(output.drafts[0].description.split(' ')[1]);
         calls.push(target);
-        if (target === 1 && failFirst) throw new Error('network');
-        const basis = failFirst ? oldBasis : newBasis;
-        if (target === 1) { output.date_context = basis; output.drafts[0].date = '2026-09-03'; }
+        if (target === 3 && failThird) throw new Error('network');
+        const basis = failThird ? oldBasis : newBasis;
+        if (target === 1) { output.date_context = basis; output.drafts[0].date = failThird ? '2026-10-03' : '2026-09-03'; }
         if (target === 2) {
           output.date_dependency = basis;
           output.date_context = resetBoundary ? ownBasis : basis;
-          output.drafts[0].date = failFirst ? '2026-10-03' : '2026-09-03';
+          output.drafts[0].date = failThird ? '2026-10-03' : '2026-09-03';
           if (resetBoundary) output.drafts.push({ ...output.drafts[0], date: '2026-11-01', description: '本图新月份',
             source: { ...output.drafts[0].source, row_index: 2 } });
         }
         if (target === 3) {
           output.date_dependency = resetBoundary ? ownBasis : basis;
           output.date_context = output.date_dependency;
-          output.drafts[0].date = resetBoundary ? '2026-11-03' : failFirst ? '2026-10-03' : '2026-09-03';
+          output.drafts[0].date = resetBoundary ? '2026-11-03' : failThird ? '2026-10-03' : '2026-09-03';
         }
         return output;
       } } });
@@ -933,7 +938,11 @@ if (PGlite) {
       let continuation = await f.tasks.runAssistantTask('owner', taskId);
       while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
       assert.equal((await f.tasks.getAssistantTask('owner', taskId)).status, 'failed');
-      failFirst = false;
+      const cached = (await f.db.query('SELECT image_checkpoint FROM assistant_tasks')).rows[0].image_checkpoint;
+      cached.results[0] = null;
+      delete cached.pages[1];
+      await f.db.query('UPDATE assistant_tasks SET image_checkpoint=$1::jsonb', [JSON.stringify(cached)]);
+      failThird = false;
       await f.tasks.changeAssistantTask('owner', taskId, 'retry', 1);
       continuation = await f.tasks.runAssistantTask('owner', taskId);
       if (!resetBoundary) {
@@ -944,7 +953,7 @@ if (PGlite) {
         assert.equal(pending.result, null, 'a stale dependent target cannot reach the draft card');
       }
       while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
-      assert.deepEqual(calls, resetBoundary ? [1, 2, 3, 1, 2] : [1, 2, 3, 1, 2, 3]);
+      assert.deepEqual(calls, [1, 2, 3, 1, 2, 3]);
       const saved = await f.tasks.getAssistantTask('owner', taskId);
       assert.equal(saved.status, 'succeeded');
       assert.ok(saved.execution_steps.find(step => step.id === 'image-2').details.some(detail => detail.includes('日期依据已变化')));
@@ -969,7 +978,7 @@ if (PGlite) {
     assert.equal(f.paidCalls.length, 3);
   });
 
-  test('real PostgreSQL: matching v5 financial checkpoints migrate and remain reusable when date inputs are unchanged', async t => {
+  test('real PostgreSQL: old extraction contracts are re-read instead of migrating time or date evidence', async t => {
     let failThird = true;
     const calls = [];
     const f = await databaseFixture(t, { provider: { bailianObjectStream: async settings => {
@@ -996,7 +1005,7 @@ if (PGlite) {
     await f.tasks.changeAssistantTask('owner', taskId, 'retry', 1);
     continuation = await f.tasks.runAssistantTask('owner', taskId);
     while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
-    assert.deepEqual(calls, [1, 2, 3, 3]);
+    assert.deepEqual(calls, [1, 2, 3, 1, 2, 3]);
     assert.equal((await f.tasks.getAssistantTask('owner', taskId)).status, 'succeeded');
     assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
   });

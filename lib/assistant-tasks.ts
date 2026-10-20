@@ -15,7 +15,7 @@ import { ensureAssistantTaskSchema } from "@/lib/assistant-task-schema";
 import type { AssistantImageProgress, AssistantTask, AssistantTaskPhase } from "@/lib/assistant-task-types";
 import { ASSISTANT_BATCH_PAGES_PER_WAVE, AssistantBatchYield } from "@/lib/assistant-batch-control";
 
-import { ASSISTANT_IMAGE_BATCH_VERSION, ASSISTANT_IMAGE_BATCH_LEGACY_VERSION, AssistantImageBatchError, assistantImageBatchNeedsDateRefresh, sameAssistantImageDateContext, generateAssistantImageBatch, finalizeAssistantImageBatches, validateAssistantImageBatchResult, type AssistantImageBatchResult } from "@/lib/assistant-image-batches";
+import { ASSISTANT_IMAGE_BATCH_VERSION, AssistantImageBatchError, assistantImageBatchNeedsDateRefresh, sameAssistantImageDateContext, generateAssistantImageBatch, finalizeAssistantImageBatches, validateAssistantImageBatchResult, type AssistantImageBatchResult } from "@/lib/assistant-image-batches";
 
 export class AssistantTaskError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -588,10 +588,10 @@ export async function runAssistantTask(userId: string, id: string, expected?: As
       const key = fingerprint(ASSISTANT_IMAGE_BATCH_VERSION);
       const total = input.images.length;
       const previous = row.image_checkpoint;
-      // V7 adds page completeness without changing validated financial rows.
-      // Matching v5/v6 completed targets remain reusable after validation.
+      // Time and date evidence belong to the extraction contract. Re-read old
+      // checkpoints rather than translating incomplete provenance into the current contract.
       const checkpoint: ImageCheckpoint = previous
-        && [ASSISTANT_IMAGE_BATCH_VERSION, ASSISTANT_IMAGE_BATCH_LEGACY_VERSION, "target-image-v6"].includes(previous.version)
+        && previous.version === ASSISTANT_IMAGE_BATCH_VERSION
         && previous.key === fingerprint(previous.version)
         && Array.isArray(previous.results) && previous.results.length === total
         ? { ...previous, version: ASSISTANT_IMAGE_BATCH_VERSION, key }

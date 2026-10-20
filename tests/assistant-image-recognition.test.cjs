@@ -29,7 +29,7 @@ const categories = [
   { id: '00000000-0000-4000-8000-000000000002', name: '工资', type: 'income' },
 ];
 const members = [{ id: '00000000-0000-4000-8000-000000000003', name: '本人', avatar: 'PRIVATE_AVATAR' }];
-const source = (image_index = 1, row_index = 1, time = '11:47') => ({ image_index, row_index, time, transaction_id: null, kind: 'statement' });
+const source = (image_index = 1, row_index = 1, time = '11:47') => ({ image_index, row_index, time: time === null ? null : typeof time === 'string' ? { start: time, end: null } : time, transaction_id: null, kind: 'statement' });
 const row = { type: 'expense', amount_cents: 1200, category: 1, member: null, date: '2026-10-03',
   description: '早餐店', payment_method: null, note: '', source: source() };
 const plan = drafts => ({ action: 'record', reply: '请核对后确认入账。', drafts });
@@ -73,7 +73,7 @@ test('compact references expand into the standard schema without changing financ
   const expanded = request.expandOutput(parsed.value);
   assert.deepEqual(plain(expanded.drafts[0]), {
     type: 'expense', amount_cents: 1200, category_id: categories[0].id, member_id: members[0].id,
-    transaction_date: '2026-10-03', description: '早餐店', payment_method: null, note: '', source: source(),
+    transaction_date: '2026-10-03', description: '早餐店', payment_method: null, note: '', source: { ...source(), row_index: 1 },
   });
   assert.equal(expanded.drafts[1].category_id, categories[1].id);
   assert.equal(expanded.drafts[1].member_id, null);
@@ -121,23 +121,22 @@ test('unassigned members stay absent while incompatible category references fail
   assert.match(result.plan.drafts[0].note, /请选择分类/);
 });
 
-test('missing commentary and malformed provenance preserve complete rows without enabling a false merge', async () => {
+test('missing commentary is optional but supplied provenance is validated without discarding it', async () => {
   const request = build();
-  for (const badSource of [undefined, null, 'bad', {}, source(3, 1), source(2, 0), source(2, 1, '25:00'),
+  for (const badSource of ['bad', {}, source(3, 1), { ...source(2, 1), row_index: 0 }, source(2, 1, '25:00'),
     { ...source(2, 1), kind: 'invented' }, { ...source(2, 1), transaction_id: '   ' }]) {
     const raw = plan([row, { ...row, note: null, source: badSource }]);
-    const parsed = await request.schema.validate(raw);
-    assert.equal(parsed.success, true);
-    const expanded = request.expandOutput(parsed.value);
-    assert.equal(expanded.drafts[1].source, null);
-    assert.equal(expanded.drafts[1].note, '');
+    assert.equal((await request.schema.validate(raw)).success, false);
+    assert.throws(() => request.expandOutput(raw));
+  }
+  for (const missing of [undefined, null]) {
+    const raw = plan([row, { ...row, note: null, source: missing }]);
     const result = finalPlan(request, raw);
     assert.equal(result.plan.drafts.length, 2);
     assert.equal(result.summary.removed_duplicates, 0);
     assert.equal(result.summary.review_required, true);
   }
-  const noNote = { ...row };
-  delete noNote.note;
+  const noNote = { ...row }; delete noNote.note;
   assert.equal(request.expandOutput(plan([noNote])).drafts[0].note, '');
 });
 

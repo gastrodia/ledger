@@ -69,7 +69,9 @@ function fixture(provider = {}, session = { userId: 'authorized-user' }) {
     if (text.includes('TO_CHAR')) return facts.largest_records;
     return [facts.summary];
   };
+  let lastWire;
   const deps = {
+    '@/lib/assistant-image-evidence': { generateAssistantImageEvidence: async input => require('./helpers/image-evidence.cjs').fromWire(lastWire, input.page) },
     'next/server': { NextResponse }, 'node:crypto': crypto,
     '@/lib/auth': { getSession: async () => session }, '@/lib/ledger-event-schema': { ensureCashflowSchema: async () => {} },
       '@/lib/db': { sql }, '@/lib/assistant': assistant,
@@ -94,7 +96,7 @@ function fixture(provider = {}, session = { userId: 'authorized-user' }) {
     return { ...raw, drafts: raw.drafts.map((d,i)=>({ ...d, source: d.source || { image_index:1,row_index:i+1,time:null,transaction_id:null,kind:'unknown' } })), outcome:raw.action==='record'?'complete':'empty',total_rows:raw.drafts.length,date_context:null,date_dependency:null };
   };
   deps['@/lib/bailian'].bailianObject = async (settings, signal) => adapt(settings, settings.schemaName === 'ledger_record_page' && latestPlan ? latestPlan : await object(settings, signal));
-  deps['@/lib/bailian'].bailianObjectStream = async (settings, partial, signal) => { latestPlan=await stream(settings,partial,signal); return adapt(settings,latestPlan); };
+  deps['@/lib/bailian'].bailianObjectStream = async (settings, partial, signal) => { latestPlan=await stream(settings,partial,signal); return lastWire=adapt(settings,latestPlan); };
   deps['@/lib/assistant-generation'] = load('lib/assistant-generation.ts', deps);
   const route = load('app/api/assistant/route.ts', deps);
   return { route, statements };

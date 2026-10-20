@@ -39,6 +39,7 @@ function loadAdapter(fetchImpl, env = {}, logs = [], globals = {}) {
       if (id === '@ai-sdk/openai-compatible') return compatible;
       if (id === '@/lib/structured-output') return loadModule('lib/structured-output.ts');
       if (id === '@/lib/assistant-agent-step') return stepContract;
+      if (id === '@/lib/ai-network-diagnostics') return { observeAiConnection: (_metadata, run) => run() };
       assert.fail(`Unexpected adapter dependency ${id}`);
     },
   });
@@ -65,6 +66,16 @@ function schemaFromRequest(body) {
   assert.ok(instruction, 'the model must receive the exact output contract');
   return JSON.parse(instruction.content.split('\nJSON Schema:\n')[1]);
 }
+
+test('high image fidelity is an explicit request option independent of the model name', async () => {
+  const schema = require('zod').z.object({ value: require('zod').z.number() }).strict();
+  for (const [model, imageDetail] of [['any-vision-model', 'high'], ['any-vision-model', undefined], ['text-model', undefined]]) {
+    const f = fixture(completion('{"value":1}'));
+    await f.adapter.bailianObject({ model, imageDetail, messages: prompt, schema });
+    assert.equal(f.calls[0].body.vl_high_resolution_images, imageDetail === 'high' ? true : undefined);
+    assert.equal(f.calls[0].body.imageDetail, undefined, 'internal option must not leak into provider JSON');
+  }
+});
 
 test('native tools use typed parameters and round-trip call IDs with empty assistant text', async () => {
   const { z } = require('zod');
@@ -352,8 +363,8 @@ test('real SDK validates the ledger schema, normalizes a single multimodal plan 
 test('real SDK object and stream results preserve statement amounts when empty notes are null or omitted', async () => {
   const amounts = [1300, 1800, 43832, 3300, 2000];
   const descriptions = ['车辆服务商户', '服务区小吃店', '95号车用汽油', '旅行服务商户', '数字服务商户'];
-  const validSource = { image_index: 1, row_index: 1, time: '15:33', transaction_id: null, kind: 'statement' };
-  const sources = [validSource, undefined, null, { ...validSource, row_index: 0 }, { ...validSource, row_index: 5 }];
+  const validSource = { image_index: 1, row_index: 1, time: { start: '15:33', end: null }, transaction_id: null, kind: 'statement' };
+  const sources = [validSource, undefined, null, null, { ...validSource, row_index: 5 }];
   const paidRows = amounts.map((amount_cents, index) => ({ type: 'expense', amount_cents,
     category_id: null, member_id: null, transaction_date: '2026-10-04', description: descriptions[index],
     payment_method: null, ...(index % 2 === 0 ? { note: null } : {}),

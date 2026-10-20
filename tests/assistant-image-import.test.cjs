@@ -20,7 +20,7 @@ const imports = load('lib/assistant-image-import.ts', { '@/lib/assistant': assis
 const image = 'data:image/png;base64,YWJj';
 const row = { type: 'expense', amount_cents: 1200, category_id: null, member_id: null,
   transaction_date: '2026-10-03', description: '好友甲', payment_method: null, note: '' };
-const source = (image_index, row_index, time = '11:47', transaction_id = null) => ({ image_index, row_index, time, transaction_id, kind: 'statement' });
+const source = (image_index, row_index, time = '11:47', transaction_id = null) => ({ image_index, row_index, time: time === null ? null : typeof time === 'string' ? { start: time, end: null } : time, transaction_id, kind: 'statement' });
 const plan = drafts => ({ action: 'record', reply: '请核对后确认', drafts, query: null, update: null });
 const merge = drafts => imports.mergeAssistantImageImport(plan(drafts), 2);
 
@@ -344,4 +344,16 @@ test('text plans, queries and separate sends never share a global deduplication 
   assert.equal(merge(drafts).summary.removed_duplicates, 1);
   const wrapped = imports.mergeAssistantImageImport([plan(drafts)], 2);
   assert.equal(wrapped.output.drafts.length, 1);
+});
+
+test('interval boundaries require matching starts, ends and precision even with a shared order ID', () => {
+  const interval = { start: '19:33:14', end: '20:25:25' };
+  const first = { ...row, source: source(1, 1, interval, 'same-order') };
+  const matched = merge([first, { ...row, source: source(2, 1, { ...interval }, 'same-order') }]);
+  assert.equal(matched.summary.removed_duplicates, 1);
+  for (const time of [{ ...interval, end: '20:26:25' }, { ...interval, end: null }, { start: '19:33', end: '20:25' }]) {
+    const result = merge([first, { ...row, source: source(2, 1, time, 'same-order') }]);
+    assert.equal(result.summary.removed_duplicates, 0);
+    assert.equal(result.output.drafts.length, 2);
+  }
 });

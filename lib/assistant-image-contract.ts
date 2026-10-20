@@ -1,0 +1,102 @@
+import { z } from "zod";
+
+const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/);
+
+// Preserve printed precision and both bounds. A smaller end clock may cross
+// midnight; a clock alone does not authorize inventing an end date.
+export const assistantImageTimeSchema = z.object({
+  start: clock,
+  end: clock.nullable(),
+}).strict();
+
+export const assistantImageSourceSchema = z.object({
+  image_index: z.number().int().positive(),
+  row_index: z.number().int().positive(),
+  time: assistantImageTimeSchema.nullable(),
+  transaction_id: z.string().min(1).max(120).refine(value => Boolean(value.trim())).nullable(),
+  kind: z.enum(["statement", "receipt", "unknown"]).optional(),
+}).strict();
+
+export type AssistantImageSource = z.infer<typeof assistantImageSourceSchema>;
+
+// Both visual reads must identify the same printed field. Concatenating UI
+// category/status labels makes an unchanged merchant vary across screenshots.
+export const ASSISTANT_IMAGE_DESCRIPTION_RULE = "description逐字提取交易主体（商户、收付款对象、商品或用途）的原文字段；存在独立主体字段时，不拼接界面类别标题、支付状态、日期、金额或优惠说明。没有独立主体字段时使用交易标题原文。截断描述只保留可见部分，不补猜，不按分类结果改写。";
+
+export const assistantImageEvidenceRowSchema = z.object({
+  description: z.string().max(500),
+  type: z.enum(["income", "expense"]),
+  amount_cents: z.number().int().nonnegative(),
+  transaction_date: z.iso.date(),
+  time: assistantImageTimeSchema.nullable(),
+}).strict();
+
+export const assistantImageEvidenceSchema = z.object({
+  start_row: z.number().int().positive(),
+  total_rows: z.number().int().nonnegative(),
+  rows: z.array(assistantImageEvidenceRowSchema),
+  fragments: z.array(z.object({ text: z.string().max(2000), reason: z.string().max(1000) }).strict()),
+}).strict();
+export type AssistantImageEvidence = z.infer<typeof assistantImageEvidenceSchema>;
+
+/** Evidence comes from a separate image observation, not from the draft's own
+ * count. Preserve occurrence order and precision; never repair or append rows.
+ */
+export function validateAssistantImageEvidence(raw: unknown, drafts: readonly {
+  description: string; type: string; amount_cents: number; transaction_date: string; source?: { time: AssistantImageSource["time"] } | null;
+}[], startRow: number, totalRows: number): AssistantImageEvidence {
+  const evidence = assistantImageEvidenceSchema.parse(raw);
+  const anchor = (row: { description: string; type: string; amount_cents: number; transaction_date: string; time: AssistantImageSource["time"] }) =>
+    [row.description, row.type, row.amount_cents, row.transaction_date, row.time?.start ?? null, row.time?.end ?? null];
+  if (evidence.start_row !== startRow || evidence.total_rows !== totalRows || evidence.rows.length !== drafts.length
+    || evidence.rows.some((row, index) => JSON.stringify(anchor(row)) !== JSON.stringify(anchor({ ...drafts[index], time: drafts[index].source?.time ?? null })))) {
+    throw new Error("截图账目与独立逐行证据不一致，暂未生成待确认账单。");
+  }
+  return evidence;
+}
+
+/** Parse one printed calendar expression, never a model-authored year/month.
+ * Only a complete date, year/month or month/day/month quotation is evidence.
+ */
+export function assistantImageDateParts(evidence: string): { year: number | null; month: number } | null {
+  const numeric = evidence.match(/^(\d{4})([-/.])(\d{1,2})(?:\2(\d{1,2}))?$/);
+  const chinese = evidence.match(/^(?:(\d{4})年)?(\d{1,2})月(?:(\d{1,2})日)?$/);
+  const monthDay = evidence.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+  const year = numeric ? Number(numeric[1]) : chinese?.[1] ? Number(chinese[1]) : null;
+  const month = numeric ? Number(numeric[3]) : chinese ? Number(chinese[2]) : monthDay ? Number(monthDay[1]) : 0;
+  const day = numeric ? Number(numeric[4] ?? 1) : chinese ? Number(chinese[3] ?? 1) : monthDay ? Number(monthDay[2]) : 1;
+  if ((year !== null && (year < 1000 || year > 9999)) || month < 1 || month > 12 || day < 1) return null;
+  const date = new Date(Date.UTC(year ?? 2000, month - 1, day));
+  if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return { year, month };
+}
+
+export const assistantImageDateEvidenceSchema = z.object({
+  source_image_index: z.number().int().positive(),
+  evidence: z.string().max(120)
+    .regex(/^(?:\d{4}([-/.])\d{1,2}(?:\1\d{1,2})?|(?:\d{4}年)?\d{1,2}月(?:\d{1,2}日)?|\d{1,2}[-/.]\d{1,2})$/)
+    .refine(value => assistantImageDateParts(value) !== null)
+    .describe("逐字引用一个可见日期表达式：YYYY-MM-DD、YYYY年M月D日、YYYY-MM、YYYY年M月、M月D日、M/D或M月。优先完整日期；不拼接标题与行日期，不附加时间、说明或推测。"),
+}).strict();
+
+export type AssistantImageDateContext = z.infer<typeof assistantImageDateEvidenceSchema> & { year: number | null; month: number };
+
+export function readAssistantImageDateEvidence(raw: unknown, imageCount: number): AssistantImageDateContext | null {
+  if (raw === null) return null;
+  const evidence = assistantImageDateEvidenceSchema.extend({ source_image_index: z.number().int().min(1).max(imageCount) }).parse(raw);
+  return { ...evidence, ...assistantImageDateParts(evidence.evidence)! };
+}
+
+/** Checkpoints contain derived parts as well as the original quotation. Check
+ * them against that quotation again rather than trusting persisted metadata.
+ */
+export function readAssistantImageDateContext(raw: unknown, imageCount: number): AssistantImageDateContext | null {
+  if (raw === null) return null;
+  const stored = assistantImageDateEvidenceSchema.extend({
+    source_image_index: z.number().int().min(1).max(imageCount),
+    year: z.number().int().nullable(), month: z.number().int(),
+  }).parse(raw);
+  const parts = assistantImageDateParts(stored.evidence)!;
+  if (stored.year !== parts.year || stored.month !== parts.month) throw new Error("截图日期证据与年月不一致。");
+  return stored;
+}

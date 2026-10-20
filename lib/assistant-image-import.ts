@@ -1,7 +1,7 @@
 import { MAX_AMOUNT_CENTS, isCalendarDate, type AssistantImageImportSummary } from "@/lib/assistant";
 import { MAX_ASSISTANT_IMAGES, MAX_ASSISTANT_IMAGES_LENGTH, MAX_ASSISTANT_IMAGE_LENGTH } from "@/lib/assistant-images";
 
-type ImageSource = { image_index: number; row_index: number; time: string | null; transaction_id: string | null; kind?: "statement" | "receipt" | "unknown" };
+import { assistantImageSourceSchema, type AssistantImageSource } from "@/lib/assistant-image-contract";
 type ImageRow = Record<string, unknown>;
 const DATA_IMAGE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 
@@ -21,15 +21,13 @@ export function assistantRequestImages(body: Record<string, unknown>): string[] 
   return images;
 }
 
-function sourceOf(row: ImageRow, imageCount: number): ImageSource | undefined {
-  const source = row.source as ImageSource | undefined;
-  if (!source || typeof source !== "object" || Array.isArray(source)
-    || !Number.isInteger(source.image_index) || source.image_index < 1 || source.image_index > imageCount
-    || !Number.isInteger(source.row_index) || source.row_index < 1
-    || !(source.kind === undefined || ["statement", "receipt", "unknown"].includes(source.kind))
-    || !(source.time === null || (typeof source.time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(source.time)))
-    || !(source.transaction_id === null || (typeof source.transaction_id === "string" && source.transaction_id.trim().length > 0 && source.transaction_id.length <= 120))) return undefined;
-  return source;
+function sourceOf(row: ImageRow, imageCount: number): AssistantImageSource | undefined {
+  const result = assistantImageSourceSchema.safeParse(row.source);
+  return result.success && result.data.image_index <= imageCount ? result.data : undefined;
+}
+
+function sameTime(a: AssistantImageSource["time"], b: AssistantImageSource["time"]) {
+  return !!a && !!b && a.start === b.start && a.end === b.end;
 }
 
 function financialIdentity(row: ImageRow): string | undefined {
@@ -46,9 +44,9 @@ function samePrintedTransaction(left: ImageRow, right: ImageRow, imageCount: num
   const a = sourceOf(left, imageCount), b = sourceOf(right, imageCount);
   if (!a || !b) return false;
   // Conflicting printed evidence always wins over a coincidental match.
-  if (a.time && b.time && a.time !== b.time) return false;
+  if (a.time && b.time && !sameTime(a.time, b.time)) return false;
   if (a.transaction_id && b.transaction_id && a.transaction_id.trim() !== b.transaction_id.trim()) return false;
-  return Boolean((a.kind === "statement" && b.kind === "statement" && a.time && b.time && a.time === b.time)
+  return Boolean((a.kind === "statement" && b.kind === "statement" && a.time && b.time && sameTime(a.time, b.time))
     || (a.transaction_id && b.transaction_id && a.transaction_id.trim() === b.transaction_id.trim()));
 }
 
