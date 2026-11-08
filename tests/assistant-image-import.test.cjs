@@ -129,6 +129,17 @@ test('restored image summaries accept legacy counts and reject invalid zero omis
   }
 });
 
+test('excluded-fragment summaries restore only valid original image references and evidence strings', () => {
+  const summary = { image_count: 2, extracted_count: 1, removed_duplicates: 0, retained_count: 1,
+    review_required: true, warnings: [], excluded_fragments: [{ image_index: 2, text: '底部商户 ¥…', reason: '金额被遮挡' }] };
+  assert.equal(images.restoreAssistantImportSummary(summary), summary);
+  for (const fragment of [null, { image_index: 0 }, { image_index: 3 }, { image_index: 1.5 }, { text: null },
+    { text: 'x'.repeat(2001) }, { reason: null }, { reason: 'x'.repeat(1001) }]) {
+    assert.equal(images.restoreAssistantImportSummary({ ...summary, excluded_fragments: [fragment && { ...summary.excluded_fragments[0], ...fragment }] }), undefined);
+  }
+  assert.equal(images.restoreAssistantImportSummary({ ...summary, excluded_fragments: {} }), undefined);
+});
+
 test('multi-image request accepts the old single-image contract and bounds count, individual size and total request size', () => {
   assert.equal(imports.assistantRequestImages({ image }).join(), image);
   assert.equal(imports.assistantRequestImages({ images: [image, image] }).length, 2);

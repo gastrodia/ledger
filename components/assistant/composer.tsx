@@ -47,7 +47,8 @@ export function AssistantComposer({ assistant }: Props) {
     <Dialog open={!!previewImage} onOpenChange={open => { if (!open) setPreviewImage(null); }}>
       <DialogContent className="max-w-3xl" aria-describedby={undefined}>
         <DialogTitle className="pr-8 text-[14px]">{previewImage?.name || "账单截图"}</DialogTitle>
-        {previewImage && <div className="min-h-0 overflow-auto"><NextImage src={previewImage.data} alt={previewImage.name} width={1600} height={1600} unoptimized className="mx-auto h-auto max-h-[70dvh] w-auto max-w-full object-contain" /></div>}
+        {previewImage && <div className="max-h-[70dvh] min-h-0 overflow-auto"><NextImage key={previewImage.data} src={previewImage.data} alt={previewImage.name} width={1600} height={1600} unoptimized className="mx-auto h-auto w-auto max-w-full object-contain"
+          onError={() => { toast.error("截图无法打开，请重新选择图片核对。"); setPreviewImage(null); }} /></div>}
       </DialogContent>
     </Dialog>
     <Dialog open={quickToolsOpen} onOpenChange={setQuickToolsOpen}>

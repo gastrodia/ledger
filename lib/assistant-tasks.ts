@@ -60,6 +60,15 @@ async function readRow(userId: string, id: string) {
   if (!rows[0]) throw new AssistantTaskError(404, "这条处理任务不存在。");
   return rows[0] as TaskRow;
 }
+export async function getAssistantTaskImage(userId: string, id: string, imageIndex: number): Promise<string> {
+  validateTaskId(id);
+  if (!Number.isSafeInteger(imageIndex) || imageIndex < 1 || imageIndex > MAX_ASSISTANT_IMAGES) throw new AssistantTaskError(400, "截图编号无效。");
+  await ensureAssistantTaskSchema();
+  const row = await readRow(userId, id);
+  const image = row.payload?.images[imageIndex - 1];
+  if (!image) throw new AssistantTaskError(404, "这张原截图已不可用，请重新选择图片核对。");
+  return image;
+}
 async function expireRunning(userId: string, conversationId?: string, id?: string) {
   await sql.query(`UPDATE assistant_tasks SET status='failed',error=$2,lease_until=NULL,run_token=NULL,
     image_progress=CASE WHEN image_progress IS NULL THEN NULL ELSE image_progress || jsonb_build_object('active','[]'::jsonb) END,updated_at=NOW()
@@ -768,10 +777,13 @@ export async function runAssistantTask(userId: string, id: string, expected?: As
       return queued.length ? { attempt: row.attempt, runToken } : null;
     }
     const saveStartedAt = Date.now();
+    // Keep the recognition source available for reviewing excluded fragments.
+    // It is fetched separately and cleared with the conversation.
+    const retainImages = Boolean(plan.import_summary?.excluded_fragments?.length);
     const saved = await sql.query(`UPDATE assistant_tasks SET status='succeeded',result=$5::jsonb,partial_text=$6,execution_steps=$7::jsonb,error=NULL,
-      payload=CASE WHEN agent_checkpoint->>'status' IN ('waiting_approval','needs_input','interrupted') THEN payload ELSE NULL END,image_checkpoint=NULL,run_token=NULL,lease_until=NULL,updated_at=NOW()
+      payload=CASE WHEN $8::boolean OR agent_checkpoint->>'status' IN ('waiting_approval','needs_input','interrupted') THEN payload ELSE NULL END,image_checkpoint=NULL,run_token=NULL,lease_until=NULL,updated_at=NOW()
       WHERE user_id=$1 AND id=$2 AND attempt=$3 AND run_token=$4 AND status='running' AND lease_until>NOW() RETURNING id`,
-    [userId, id, row.attempt, runToken, JSON.stringify(plan), plan.reply, JSON.stringify(execution.snapshot())]);
+    [userId, id, row.attempt, runToken, JSON.stringify(plan), plan.reply, JSON.stringify(execution.snapshot()), retainImages]);
     if (saved.length) console.info("AI task result write finished", { taskId: id, attempt: row.attempt,
       telemetryId, resultWriteMs: Date.now() - saveStartedAt });
   } catch (error) {

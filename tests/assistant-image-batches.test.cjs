@@ -318,6 +318,39 @@ test('one clarification blocks a partial financial plan while leaving completed 
   assert.equal(JSON.stringify(first), saved);
 });
 
+test('excluded fragments keep their original image identity and repeated page observations appear once', () => {
+  const api = fixture();
+  const fragment = { text: '底部商户 支出 ¥1…', reason: '实际金额被底部导航遮挡' };
+  const first = completed(api, 0, [row]);
+  const second = completed(api, 1, [{ ...row, description: '另一商户', source: source(1, 1) }]);
+  first.coverage.fragments = [fragment, { ...fragment }];
+  second.coverage.fragments = [fragment];
+  const original = JSON.stringify([first, second]);
+  const result = finalize(api, [second, first], 2);
+  assert.deepEqual(plain(result.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }, { image_index: 2, ...fragment }]);
+  assert.equal(result.import_summary.review_required, true);
+  assert.equal(result.import_summary.retained_count, 2);
+  assert.equal(JSON.stringify([first, second]), original);
+});
+
+test('single-image and all-fragment results expose exclusions without inventing confirmable transactions', () => {
+  const api = fixture();
+  const fragment = { text: '顶部残行 -…', reason: '实际金额不完整' };
+  const single = completed(api, 0, [row]);
+  single.coverage.fragments = [fragment];
+  const result = finalize(api, [single], 1);
+  assert.deepEqual(plain(result.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }]);
+  assert.equal(result.import_summary.retained_count, 1);
+  const onlyFragments = empty(api, 0);
+  onlyFragments.coverage.fragments = [fragment];
+  const noDrafts = finalize(api, [onlyFragments], 1);
+  assert.equal(noDrafts.action, 'chat');
+  assert.equal(noDrafts.drafts.length, 0);
+  assert.equal(noDrafts.import_summary.retained_count, 0);
+  assert.equal(noDrafts.import_summary.extracted_count, 0);
+  assert.deepEqual(plain(noDrafts.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }]);
+});
+
 test('finalization requires exactly one checkpoint per original image and rejects foreign IDs', () => {
   const api = fixture();
   const first = completed(api, 0, [row]);

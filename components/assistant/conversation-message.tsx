@@ -157,7 +157,19 @@ export function AssistantConversationMessage({ assistant, message }: Props) {
           { label: "已识别截图", value: `${message.importSummary.image_count} 张` }, { label: "待核对账目", value: `${message.importSummary.retained_count} 笔`, primary: true },
         ], sections: [{ title: "整理结果", rows: [{ label: "衔接去重", value: `${message.importSummary.removed_duplicates} 笔` }, { label: "跳过零金额", value: `${message.importSummary.skipped_zero_amounts || 0} 行` }] }],
         notices: [{ text: "以上为原始识别汇总，当前入账状态以下方账目卡片为准。", tone: "info" }, ...message.importSummary.warnings.map(text => ({ text, tone: "attention" as const }))]
-      }} /></div>}
+      }}>
+        {!!message.importSummary.excluded_fragments?.length && <div className="space-y-3 border-t border-border pt-3" aria-label="未纳入草稿的交易">
+          <h4 className="text-xs font-semibold text-foreground">以下交易信息不完整，未纳入草稿</h4>
+          <ul className="space-y-3">{message.importSummary.excluded_fragments.map((fragment, index) => <li key={index} className="space-y-1.5 rounded-xl border border-border bg-muted/25 p-3 text-xs leading-5">
+            <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium text-foreground">第 {fragment.image_index} 张截图</span>
+              <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs text-primary" aria-label={`查看第 ${fragment.image_index} 张原截图`} disabled={!message.taskId}
+                onClick={() => setPreviewImage({ data: `/api/assistant/tasks/${message.taskId}/images/${fragment.image_index}`, name: `第 ${fragment.image_index} 张原截图` })}>查看原图</Button>
+            </div>
+            <p className="whitespace-pre-wrap text-foreground wrap-anywhere">{fragment.text}</p>
+            <p className="whitespace-pre-wrap text-muted-foreground wrap-anywhere">未纳入原因：{fragment.reason}</p>
+          </li>)}</ul>
+        </div>}
+      </AssistantReplyCard></div>}
       {replacement && <AssistantMemberPicker label="修改记账成员" heading={<p className="mb-3 flex items-baseline justify-between gap-3 text-[13px]"><span className="min-w-0 wrap-anywhere">{replacement.drafts.length === 1 ? replacement.drafts[0].description || "这笔账" : `修改这 ${replacement.drafts.length} 笔账目的人员`}</span>{replacement.drafts.length === 1 && <strong className="shrink-0 text-[16px]">¥{replacement.drafts[0].amount}</strong>}</p>} members={members} disabled={composerDisabled} loading={isInitializing} loadError={!!loadError}
         onReload={reloadSetup} onSelect={member => void selectReplacementMember(message, member)} footer={<div className="mt-3 flex items-center justify-between gap-3 text-[11px] text-muted-foreground"><span>点击人员，自动回复并更新</span><Button type="button" variant="ghost" className={cn(buttonClass, "shrink-0 py-1 underline")} disabled={composerDisabled} onClick={() => patchMessage(message.id, { memberChoice: undefined })}>取消修改</Button></div>} />}
       {question && <AssistantMemberPicker heading={<p className="mb-3 flex items-baseline gap-2 text-[13px]"><span className="min-w-0 wrap-anywhere">{unassigned.length > 1 ? `${unassigned.length} 笔待选成员` : question.description || "这笔账"}</span><strong className="ml-auto whitespace-nowrap text-[16px]">¥{questionTotal}</strong>{unassigned.length === 1 && <span className="shrink-0 text-[11px] text-muted-foreground">{question.type === "expense" ? "支出" : "收入"}</span>}</p>} members={members} disabled={composerDisabled} loading={isInitializing} loadError={!!loadError}

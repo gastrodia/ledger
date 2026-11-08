@@ -346,17 +346,28 @@ export function finalizeAssistantImageBatches(raw: unknown[], imageCount: number
     drafts: [], query: null, update: null, undo: null,
   }, categories, members, randomUUID);
   const drafts = checked.flatMap(result => result.output.drafts);
+  // Each page observes the whole image, so an edge fragment may recur on
+  // several pages. Preserve its source image and show identical observations once.
+  const excludedFragments = checked.flatMap(result => {
+    const fragments = new Map(result.coverage!.fragments.map(fragment => [JSON.stringify([fragment.text, fragment.reason]), fragment]));
+    return [...fragments.values()].map(fragment => ({ image_index: result.image_index, ...fragment }));
+  });
   const empty = checked.filter(result => result.outcome === "empty");
-  if (!drafts.length) return validatePlan({
-    action: "chat", reply: `本次截图没有可生成的收支草稿。${empty.map(result => `第${result.image_index}张：${result.output.reply.slice(0, 500)}`).join("\n")}`,
-    drafts: [], query: null, update: null, undo: null,
-  }, categories, members, randomUUID);
   const merged = mergeAssistantImageImport({
     action: "record", reply: "已生成待确认草稿，请核对金额、日期、年份和截图重叠部分后确认入账。",
     drafts, query: null, update: null, undo: null,
   }, imageCount);
-  const plan = validatePlan(merged.output, categories, members, randomUUID);
-  if (merged.summary) { plan.import_summary = merged.summary; plan.reply = assistantImageImportReply(merged.summary); }
-  if (empty.length) plan.reply += `第${empty.map(result => result.image_index).join("、")}张未生成非零收支草稿，请核对。`;
+  const plan = !drafts.length ? validatePlan({
+    action: "chat", reply: `本次截图没有可生成的收支草稿。${empty.map(result => `第${result.image_index}张：${result.output.reply.slice(0, 500)}`).join("\n")}`,
+    drafts: [], query: null, update: null, undo: null,
+  }, categories, members, randomUUID) : validatePlan(merged.output, categories, members, randomUUID);
+  if (merged.summary && drafts.length) { plan.import_summary = merged.summary; plan.reply = assistantImageImportReply(merged.summary); }
+  if (excludedFragments.length) {
+    plan.import_summary = {
+      ...(plan.import_summary ?? { image_count: imageCount, extracted_count: drafts.length, removed_duplicates: 0, retained_count: plan.drafts.length, warnings: [] }),
+      review_required: true, excluded_fragments: excludedFragments,
+    };
+  }
+  if (drafts.length && empty.length) plan.reply += `第${empty.map(result => result.image_index).join("、")}张未生成非零收支草稿，请核对。`;
   return plan;
 }

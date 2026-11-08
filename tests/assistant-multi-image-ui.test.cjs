@@ -974,6 +974,33 @@ test('image task UI displays real progress, retains completed images on retry an
   } finally { h.unmount(); }
 });
 
+test('pending image drafts show excluded transaction evidence and open the same original image after refresh', async () => {
+  for (const memberId of [null, member.id]) {
+    const fragments = [{ image_index: 2, text: '底部商户 ¥1…', reason: '实际金额被底部导航遮挡' }];
+    const result = { ...record, drafts: record.drafts.map(draft => ({ ...draft, member_id: memberId })),
+      import_summary: { ...summary, review_required: true, excluded_fragments: fragments } };
+    const h = await ready({ post: async () => response(result) });
+    try {
+      h.restore({ messages: [], input: '识别这两张', images: [image('第一张'), image('第二张')] });
+      h.click('发送'); await h.flush();
+      const taskId = [...h.taskStore.keys()][0];
+      assert.equal(h.value.messages.at(-1).status, 'pending');
+      assert.match(h.text, /第 2 张截图/);
+      assert.match(h.text, /底部商户 ¥1…/);
+      assert.match(h.text, /未纳入原因：实际金额被底部导航遮挡/);
+      h.click('查看第 2 张原截图');
+      const preview = () => h.find(node => node.type === 'Image' && node.props.alt === '第 2 张原截图');
+      assert.equal(preview().props.src, `/api/assistant/tasks/${taskId}/images/2`);
+      assert.equal(preview().props.unoptimized, true);
+      h.restore(h.snapshot); await h.flush();
+      assert.deepEqual(h.value.messages.at(-1).importSummary.excluded_fragments, fragments);
+      h.click('查看第 2 张原截图');
+      assert.equal(preview().props.src, `/api/assistant/tasks/${taskId}/images/2`);
+      assert.equal(h.calls.filter(call => call.url === '/api/assistant/confirm').length, 0);
+    } finally { h.unmount(); }
+  }
+});
+
 test('image task progress survives refresh and invalid remote counts never appear as completed work', async () => {
   const taskStore = new Map();
   const h = await ready({ taskStore });

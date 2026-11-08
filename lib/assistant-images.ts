@@ -57,6 +57,9 @@ export function restoreAssistantImportSummary(value: unknown): AssistantImageImp
     || summary.image_count < 1 || summary.image_count > MAX_ASSISTANT_IMAGES
     || skipped + summary.removed_duplicates + summary.retained_count !== summary.extracted_count || typeof summary.review_required !== "boolean"
     || !Array.isArray(summary.warnings) || summary.warnings.length > 10 || summary.warnings.some(warning => typeof warning !== "string" || warning.length > 500)) return;
+  if (summary.excluded_fragments !== undefined && (!Array.isArray(summary.excluded_fragments) || summary.excluded_fragments.some(fragment =>
+    !fragment || !Number.isSafeInteger(fragment.image_index) || fragment.image_index < 1 || fragment.image_index > summary.image_count
+    || typeof fragment.text !== "string" || fragment.text.length > 2000 || typeof fragment.reason !== "string" || fragment.reason.length > 1000))) return;
   return summary;
 }
 

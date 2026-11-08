@@ -245,7 +245,61 @@ test('malformed JSON and unknown task actions stay visible and never schedule a 
   assert.equal(f.background.length + f.paidCalls.length, 0);
 });
 
+test('original image reads authenticate, validate image numbers and remain scoped to the task owner', async () => {
+  const routePath = 'app/api/assistant/tasks/[id]/images/[imageIndex]/route.ts';
+  const context = (imageIndex = '2', task = taskId) => ({ params: Promise.resolve({ id: task, imageIndex }) });
+  const unauthorized = fixture({ session: null });
+  assert.equal((await unauthorized.load(routePath).GET(request(), context())).status, 401);
+  const invalid = fixture();
+  for (const imageIndex of ['0', '6', '1.5', 'bad']) {
+    assert.equal((await invalid.load(routePath).GET(request(), context(imageIndex))).status, 400);
+  }
+  assert.equal((await invalid.load(routePath).GET(request(), context('1', 'bad'))).status, 400);
+  const originals = ['first-original', 'second-original'].map(value => `data:image/png;base64,${Buffer.from(value).toString('base64')}`);
+  const row = { payload: { images: originals } };
+  const sql = { query: async (text, values) => {
+    if (text.includes('SELECT * FROM assistant_tasks WHERE')) return values[0] === 'owner' ? [row] : [];
+    return [];
+  } };
+  const owner = fixture({ sql });
+  const image = await owner.load(routePath).GET(request(), context());
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.match(image.headers.get('cache-control'), /private, no-store/);
+  assert.equal(Buffer.from(await image.arrayBuffer()).toString(), 'second-original');
+  const foreign = fixture({ sql, session: { userId: 'foreign' } });
+  assert.equal((await foreign.load(routePath).GET(request(), context())).status, 404);
+  assert.equal((await owner.load(routePath).GET(request(), context('3'))).status, 404);
+  row.payload = null;
+  assert.equal((await owner.load(routePath).GET(request(), context())).status, 404);
+  assert.equal(owner.paidCalls.length + owner.background.length, 0);
+});
+
 if (PGlite) {
+  test('real PostgreSQL: excluded transactions retain the original screenshot through completion and refresh until the conversation is cleared', async t => {
+    const fragment = { text: '底部商户 ¥…', reason: '金额被遮挡' };
+    const f = await databaseFixture(t, { extraDependencies: {
+      '@/lib/assistant-image-evidence': { generateAssistantImageEvidence: async () => ({ start_row: 1, total_rows: 1,
+        rows: [{ description: '午餐 1', type: 'expense', amount_cents: 1200, transaction_date: draft.transaction_date, time: { start: '12:00', end: null } }], fragments: [fragment] }) },
+    } });
+    const original = `data:image/png;base64,${Buffer.from('original-recognition-source').toString('base64')}`;
+    const preview = { name: '账单', data: 'data:image/jpeg;base64,YWJj' };
+    await f.tasks.createAssistantTask('owner', body({ images: [original], display_images: [preview] }));
+    await f.tasks.runAssistantTask('owner', taskId);
+    const saved = await f.tasks.getAssistantTask('owner', taskId, true);
+    assert.equal(saved.status, 'succeeded');
+    assert.deepEqual(plain(saved.result.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }]);
+    assert.equal(saved.input.display_images[0].data, preview.data);
+    assert.equal(await f.tasks.getAssistantTaskImage('owner', taskId, 1), original);
+    const listed = await f.tasks.listAssistantTasks('owner', conversationId);
+    assert.deepEqual(plain(listed[0].result.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }]);
+    assert.equal(JSON.stringify(listed).includes(original), false);
+    assert.equal((await f.db.query('SELECT image_checkpoint FROM assistant_tasks')).rows[0].image_checkpoint, null);
+    await f.tasks.cancelConversationTasks('owner', conversationId);
+    await assert.rejects(f.tasks.getAssistantTaskImage('owner', taskId, 1), error => error.status === 404);
+    assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
+  });
+
   test('real PostgreSQL: context failures are identified before model calls and retry preserves the original task', async t => {
     const f = await databaseFixture(t);
     await f.tasks.createAssistantTask('owner', body());
