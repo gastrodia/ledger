@@ -17,7 +17,8 @@ const record = { action: 'record', reply: '请核对后确认入账。', drafts:
 const imageRecord = { action: 'record', reply: record.reply, drafts: [{ type: 'expense', amount_cents: 1200,
   category: 1, member: 1, date: draft.transaction_date, description: draft.description, payment_method: null, note: '' }] };
 const imageBatch = settings => {
-  const content = settings.messages.at(-1).content;
+  const content = settings.messages.find(message => Array.isArray(message.content)
+    && message.content.some(part => part.type === 'file')).content;
   const label = content.filter(part => part.type === 'text').at(-1).text;
   const localIndex = Number(label.match(/source\.image_index=(\d+)/)[1]);
   const targetIndex = Number(label.match(/原始第(\d+)张/)[1]);
@@ -428,7 +429,8 @@ if (PGlite) {
     assert.equal(failed.status, 'failed');
     assert.equal(failed.result, null);
     assert.equal(failed.text, '');
-    assert.match(failed.error, /截图识别格式|引用无效/);
+    assert.match(failed.error, /未通过账单校验/);
+    assert.match(f.paidCalls[1][0].messages.at(-1).content, /第 1 笔交易的 member/);
     assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
     assert.equal((await f.db.query('SELECT payload FROM assistant_tasks')).rows[0].payload.images.length, 1);
   });
@@ -1124,17 +1126,28 @@ if (PGlite) {
     assert.equal((await f.db.query('SELECT COUNT(*)::int AS count FROM transactions')).rows[0].count, 1);
   });
 
-  test('real PostgreSQL: image steps retain earlier waves and errors, retry replaces failed steps without replaying saved images', async t => {
+  test('real PostgreSQL: a second image validation failure resumes to sixteen drafts without rereading image one', async t => {
     let fail = true;
+    const facts = target => Array.from({ length: 8 }, (_, index) => ({
+      amount_cents: target * 1000 + index,
+      transaction_date: `2026-10-${String(target * 8 + index).padStart(2, '0')}`,
+      type: index % 3 === 0 ? 'income' : 'expense',
+    }));
     const f = await databaseFixture(t, { provider: { bailianObjectStream: async settings => {
       const result = imageBatch(settings);
-      if (fail && result.drafts[0].description === '午餐 2') throw new Error('private provider diagnostic');
+      const target = Number(result.drafts[0].description.split(' ')[1]);
+      const template = result.drafts[0];
+      result.drafts = facts(target).map(({ amount_cents, transaction_date, type }, index) => ({
+        ...template, amount_cents, type, category: null, date: transaction_date,
+        description: `第 ${target} 张交易 ${index + 1}`,
+        source: { ...template.source, row_index: index + 1 },
+      }));
+      if (fail && target === 2) result.drafts[3].date = '2026-02-30';
       return result;
     } } });
-    const images = [1,2,3].map(value => `data:image/png;base64,${Buffer.from(String(value)).toString('base64')}`);
+    const images = [1,2].map(value => `data:image/png;base64,${Buffer.from(String(value)).toString('base64')}`);
     await f.tasks.createAssistantTask('owner', body({ images }));
-    let continuation = await f.tasks.runAssistantTask('owner', taskId);
-    await f.tasks.runAssistantTask('owner', taskId, continuation);
+    await f.tasks.runAssistantTask('owner', taskId);
     const failed = await f.tasks.getAssistantTask('owner', taskId);
     assert.equal(failed.execution_steps.find(step => step.id === 'image-1').state, 'done');
     assert.equal(failed.execution_steps.find(step => step.id === 'image-1').kind, 'model');
@@ -1142,12 +1155,15 @@ if (PGlite) {
     assert.equal(failed.execution_steps.find(step => step.id === 'image-2').state, 'failed');
     assert.equal(failed.execution_steps.find(step => step.id === 'image-2').model, 'fixture-object');
     assert.equal(failed.execution_steps.find(step => step.id === 'merge'), undefined);
-    assert.equal(JSON.stringify(failed.execution_steps).includes('private provider diagnostic'), false);
+    assert.match(failed.error, /第 2 张截图：AI 识别结果未通过账单校验/);
+    assert.doesNotMatch(failed.error, /补充信息|2026-02-30/);
+    assert.match(f.paidCalls[2][0].messages.at(-1).content, /第 4 笔交易的 date.*YYYY-MM-DD/);
+    assert.equal(failed.image_progress.completed, 1);
+    assert.equal(failed.result, null);
     fail = false;
     const retried = await f.tasks.changeAssistantTask('owner', taskId, 'retry', 1);
     assert.deepEqual(plain(retried.execution_steps), []);
-    continuation = await f.tasks.runAssistantTask('owner', taskId);
-    if (continuation) await f.tasks.runAssistantTask('owner', taskId, continuation);
+    await f.tasks.runAssistantTask('owner', taskId);
     const saved = await f.tasks.getAssistantTask('owner', taskId);
     assert.equal(saved.status, 'succeeded');
     assert.match(saved.execution_steps.find(step => step.id === 'image-1').details.join(' '), /复用/);
@@ -1155,8 +1171,11 @@ if (PGlite) {
     assert.equal(saved.execution_steps.find(step => step.id === 'image-1').model, undefined);
     assert.equal(saved.execution_steps.find(step => step.id === 'image-2').kind, 'model');
     assert.equal(saved.execution_steps.find(step => step.id === 'image-2').model, 'fixture-object');
-    assert.match(saved.execution_steps.find(step => step.id === 'merge').details.join(' '), /保留 3 笔/);
+    assert.match(saved.execution_steps.find(step => step.id === 'merge').details.join(' '), /保留 16 笔/);
+    assert.deepEqual(plain(saved.result.drafts.map(({ amount_cents, transaction_date, type }) => ({ amount_cents, transaction_date, type }))), [...facts(1), ...facts(2)]);
     assert.ok(saved.execution_steps.every(step => step.state === 'done'));
+    assert.equal(f.paidCalls.length, 5, 'the second attempt reads only image 2');
+    assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
     await f.tasks.cancelConversationTasks('owner', conversationId);
     assert.deepEqual((await f.db.query('SELECT execution_steps FROM assistant_tasks')).rows[0].execution_steps, []);
   });

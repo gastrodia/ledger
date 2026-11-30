@@ -39,7 +39,29 @@ export const assistantImageEvidenceSchema = z.object({
 }).strict();
 export type AssistantImageEvidence = z.infer<typeof assistantImageEvidenceSchema>;
 
-export class AssistantImageEvidenceError extends Error {}
+export class AssistantImageOutputError extends Error {
+  constructor(public field: string, public rule: string, public row?: number) {
+    super(`${row === undefined ? "" : `第 ${row} 笔交易的 `}${field}${rule}。`);
+  }
+}
+
+export function imageSchemaError(error: z.ZodError, startRow: number, scope?: string): AssistantImageOutputError {
+  const issue = error.issues[0];
+  const [collection, index, ...fields] = issue.path;
+  // A path comes from the schema. Never include received values or unknown keys.
+  if ((collection === "rows" || collection === "drafts") && typeof index === "number") {
+    return new AssistantImageOutputError(fields.join(".") || "交易对象", `不符合字段约束（${issue.code}）`, startRow + index);
+  }
+  const field = scope ? [scope, ...issue.path] : issue.path;
+  return new AssistantImageOutputError(field.join(".") || "输出结构", `不符合字段约束（${issue.code}）`);
+}
+
+export class AssistantImageEvidenceError extends AssistantImageOutputError {
+  constructor(message: string, field: string, row?: number) {
+    super(field, "两次识别不一致", row);
+    this.message = message;
+  }
+}
 
 type ImageEvidenceDraft = {
   description: string; type: string; amount_cents: number; transaction_date: string; source?: { time: AssistantImageSource["time"] } | null;
@@ -55,10 +77,10 @@ export function assistantImageDescriptionsToReview<Draft extends ImageEvidenceDr
 export function validateAssistantImageEvidence(raw: unknown, drafts: readonly ImageEvidenceDraft[], startRow: number, totalRows: number): AssistantImageEvidence {
   const evidence = assistantImageEvidenceSchema.parse(raw);
   if (evidence.start_row !== startRow || evidence.total_rows !== totalRows || evidence.rows.length !== drafts.length) {
-    throw new AssistantImageEvidenceError("两次识别的交易笔数或范围不一致，请重试。");
+    throw new AssistantImageEvidenceError("两次识别的交易笔数或范围不一致，请重试。", "total_rows");
   }
 
-  const fields = ["收支方向", "金额", "日期", "开始时间", "结束时间"];
+  const fields = [["收支方向", "type"], ["金额", "amount_cents"], ["日期", "date"], ["开始时间", "source.time.start"], ["结束时间", "source.time.end"]];
   const facts = (row: Pick<ImageEvidenceDraft, "type" | "amount_cents" | "transaction_date">, time: AssistantImageSource["time"]) =>
     [row.type, row.amount_cents, row.transaction_date, time?.start ?? null, time?.end ?? null];
   const observations = evidence.rows.map(row => facts(row, row.time));
@@ -73,10 +95,11 @@ export function validateAssistantImageEvidence(raw: unknown, drafts: readonly Im
     const proposed = facts(draft, draft.source?.time ?? null);
     const mismatch = observed.findIndex((value, field) => value !== proposed[field]);
     if (mismatch !== -1) {
-      throw new AssistantImageEvidenceError(`第 ${startRow + index} 笔交易的${fields[mismatch]}两次识别不一致，请重试。`);
+      const [label, field] = fields[mismatch];
+      throw new AssistantImageEvidenceError(`第 ${startRow + index} 笔交易的${label}两次识别不一致，请重试。`, field, startRow + index);
     }
     if (descriptionsToReview.has(draft) && counts.get(JSON.stringify(observed))! > 1) {
-      throw new AssistantImageEvidenceError(`第 ${startRow + index} 笔存在收支方向、金额、日期和时间相同的账目，且描述有分歧，无法逐笔对应。请核对原图后重试。`);
+      throw new AssistantImageEvidenceError(`第 ${startRow + index} 笔存在收支方向、金额、日期和时间相同的账目，且描述有分歧，无法逐笔对应。请核对原图后重试。`, "description", startRow + index);
     }
   }
 

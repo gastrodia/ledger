@@ -34,6 +34,9 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 export function isCalendarDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 }
+export class AssistantDraftValidationError extends Error {
+  constructor(message: string, public field: string, public rowIndex: number, public rule: string) { super(message); }
+}
 export const ASSISTANT_SYSTEM_PROMPT = `${ASSISTANT_AGENT_DOMAIN_PROMPT}
 输出一个符合AssistantPlan schema的JSON对象；action决定唯一动作，未使用的动作字段为null或省略，drafts在非record动作下为空数组，query仅在query动作下填写。Agent循环的步骤schema另有规定时以步骤契约为准。
 record：提取当前授权范围内实际发生的人民币普通收支，amount_cents为正整数分，direction使用type=income/expense。用户明确的多次发生保留多笔，不能从历史重建已处理交易。系统自动分页提取完整原文并生成独立待确认草稿组，用户无需拆分请求。保留发生顺序、金额、日期、用途和明确的支付方式；资金方向不能只按用途猜测。
@@ -188,11 +191,15 @@ export function validatePlan(raw: unknown, categories: AssistantCategory[], memb
   if (p.action !== "undo" && p.undo !== undefined && p.undo !== null) throw new Error(`AI 返回的操作不一致：action=${p.action}时undo必须为null或省略。请修正当前步骤字段，保留原任务清单。`);
   if (p.action !== "record" && p.drafts.length) throw new Error("非记账操作不能包含新增草稿。");
   if (p.action !== "query" && p.query !== null) throw new Error("非查询操作的query必须为null。");
-  const drafts = p.action === "record" ? p.drafts.map((value): AssistantDraft => {
+  const drafts = p.action === "record" ? p.drafts.map((value, index): AssistantDraft => {
     const d = value as AssistantDraft;
-    if (!d || !["income", "expense"].includes(d.type) || !Number.isSafeInteger(d.amount_cents) || d.amount_cents <= 0 || d.amount_cents > MAX_AMOUNT_CENTS || !isCalendarDate(d.transaction_date) || typeof d.description !== "string" || d.description.length > 500) throw new Error("AI 识别到的金额或日期无效，请补充信息后重试。");
-    if (d.category_id !== null && !categories.some(c => c.id === d.category_id && c.type === d.type)) throw new Error("分类不存在或收支类型不匹配，请重新选择。");
-    if (d.member_id !== null && !members.some(m => m.id === d.member_id)) throw new Error("成员不存在，请重新选择。");
+    const invalidDraft = "AI 识别到的金额或日期无效，请补充信息后重试。";
+    if (!d || !["income", "expense"].includes(d.type)) throw new AssistantDraftValidationError(invalidDraft, "type", index, "必须是 income 或 expense");
+    if (!Number.isSafeInteger(d.amount_cents) || d.amount_cents <= 0 || d.amount_cents > MAX_AMOUNT_CENTS) throw new AssistantDraftValidationError(invalidDraft, "amount_cents", index, `必须是 1 到 ${MAX_AMOUNT_CENTS} 之间的整数分，正负方向由 type 表达`);
+    if (!isCalendarDate(d.transaction_date)) throw new AssistantDraftValidationError(invalidDraft, "date", index, "必须是 YYYY-MM-DD 格式的真实日期");
+    if (typeof d.description !== "string" || d.description.length > 500) throw new AssistantDraftValidationError(invalidDraft, "description", index, "必须是最多 500 字符的交易主体原文");
+    if (d.category_id !== null && !categories.some(c => c.id === d.category_id && c.type === d.type)) throw new AssistantDraftValidationError("分类不存在或收支类型不匹配，请重新选择。", "category", index, "必须引用同收支类型的分类，无合适分类填 null");
+    if (d.member_id !== null && !members.some(m => m.id === d.member_id)) throw new AssistantDraftValidationError("成员不存在，请重新选择。", "member", index, "必须引用可用成员，无明确成员填 null");
     const category = categories.find(c => c.id === d.category_id);
     const member = members.find(m => m.id === d.member_id);
     return { id: makeId(), type: d.type, amount_cents: d.amount_cents, category_id: category?.id || null, member_id: member?.id || null,

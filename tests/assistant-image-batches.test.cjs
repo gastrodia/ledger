@@ -11,6 +11,7 @@ const evidenceFixture = require('./helpers/image-evidence.cjs');
 function fixture(provider = async () => { throw new Error('Unexpected provider request'); }, { realSdk = false, realEvidence = false, env = {}, now = () => Date.now() } = {}) {
   const cache = new Map();
   const calls = [];
+  const logs = [];
   let lastWire;
   const bailian = {
     BAILIAN_ASSISTANT_MODEL: 'test-vision-model',
@@ -34,7 +35,7 @@ function fixture(provider = async () => { throw new Error('Unexpected provider r
         lastWire = await evidenceFixture.responseWire(response);
         return response;
       },
-      process: { env: { DASHSCOPE_API_KEY: 'batch-sdk-fixture-secret', ...env }, version: process.version, versions: process.versions }, console: { info() {}, error() {}, warn() {} },
+      process: { env: { DASHSCOPE_API_KEY: 'batch-sdk-fixture-secret', ...env }, version: process.version, versions: process.versions }, console: { info: (...args) => logs.push(args), error() {}, warn() {} },
       require: id => {
         if (id === '@/lib/assistant-image-evidence' && !realEvidence) return { generateAssistantImageEvidence: async input => evidenceFixture.fromWire(lastWire, input.page) };
         if (id === '@/lib/bailian' && !realSdk) return bailian;
@@ -47,7 +48,7 @@ function fixture(provider = async () => { throw new Error('Unexpected provider r
     }, { filename: file });
     return exports;
   }
-  return { ...load(path.resolve('lib/assistant-image-batches.ts')), calls,
+  return { ...load(path.resolve('lib/assistant-image-batches.ts')), calls, logs,
     ...(realSdk ? { adapter: load(path.resolve('lib/bailian.ts')) } : {}),
   };
 }
@@ -569,8 +570,8 @@ test('real Bailian SDK rejects wrong-image or missing-date-context batch output 
     let checkpointAccepted = false;
     await assert.rejects(api.generateAssistantImageBatch(args(2), new AbortController().signal)
       .then(result => { checkpointAccepted = true; return result; }), error => {
-      assert.equal(api.adapter.bailianFailure(error).status, 422);
-      assert.equal(error.code, 'invalid_output');
+      assert.ok(error instanceof api.AssistantImageBatchError);
+      assert.match(error.message, /未通过账单校验/);
       assert.equal(error.message.includes('batch-sdk-fixture-secret'), false);
       return true;
     });
@@ -604,7 +605,7 @@ test('image batches on an arbitrary model retain strict financial and source che
   }
 });
 
-test('invalid JSON and empty-array responses retry within the same model contract and yield one validated draft', async () => {
+test('invalid JSON and empty-array responses add retry feedback and yield one validated draft', async () => {
   const responses = [streamedObject([]), streamedContent('{"action":'), streamedObject(wire([row]))];
   const api = fixture(async () => responses.shift(), { realSdk: true, env: { BAILIAN_ASSISTANT_MODEL: 'arbitrary-vision' } });
   const result = await api.generateAssistantImageBatch(args(), new AbortController().signal);
@@ -613,7 +614,10 @@ test('invalid JSON and empty-array responses retry within the same model contrac
   assert.equal(result.output.drafts[0].amount_cents, 1200);
   const bodies = api.calls.map(call => call.body);
   assert.ok(bodies.every(body => body.model === 'arbitrary-vision'));
-  assert.ok(bodies.every(body => JSON.stringify(body.messages) === JSON.stringify(bodies[0].messages)));
+  for (const body of bodies.slice(1)) {
+    assert.deepEqual(body.messages.slice(0, -1), bodies[0].messages);
+    assert.match(JSON.stringify(body.messages.at(-1)), /上次校验失败.*JSON 对象/);
+  }
   assert.ok(bodies.every(body => JSON.stringify(body.response_format) === '{"type":"json_object"}'));
   const plan = api.finalizeAssistantImageBatches([result], 1, categories, members);
   assert.equal(plan.drafts.length, 1, 'discarded attempts cannot add duplicate or partial rows to the final review');
@@ -624,6 +628,13 @@ test('financial validation failures are retried but never carried into the accep
     ? wire([{ ...row, date: '2026-02-30', amount_cents: 999999 }]) : wire([row]));
   const result = await api.generateAssistantImageBatch(args(), new AbortController().signal);
   assert.equal(api.calls.length, 2);
+  assert.match(api.calls[1][0].messages.at(-1).content, /第 1 笔交易的 date.*YYYY-MM-DD/);
+  assert.doesNotMatch(api.calls[1][0].messages.at(-1).content, /2026-02-30|999999/);
+  const [, log] = api.logs.find(([label]) => label === 'AI image output rejected');
+  assert.equal(log.stage, 'extraction');
+  assert.equal(log.imageIndex, 1);
+  assert.equal(log.field, 'date');
+  assert.equal(log.row, 1);
   assert.equal(result.output.drafts.length, 1);
   assert.equal(result.output.drafts[0].transaction_date, row.date);
   assert.equal(result.output.drafts[0].amount_cents, row.amount_cents);
@@ -631,8 +642,43 @@ test('financial validation failures are retried but never carried into the accep
 
 test('three invalid outputs exhaust the retry limit without publishing any checkpoint', async () => {
   const api = fixture(async () => streamedObject([]), { realSdk: true });
-  await assert.rejects(api.generateAssistantImageBatch(args(), new AbortController().signal), error => error.code === 'invalid_output');
+  await assert.rejects(api.generateAssistantImageBatch(args(), new AbortController().signal), /未通过账单校验/);
   assert.equal(api.calls.length, 3);
+  assert.deepEqual(api.logs.filter(([label]) => label === 'AI image output rejected').map(([, log]) => log.retry), [true, true, false]);
+});
+
+test('a malformed evidence row retries only the independent observation, with safe field feedback', async () => {
+  const original = wire([row]);
+  const { rows, fragments, total_rows } = evidenceFixture.fromWire(original);
+  const badEvidence = { rows: [{ ...rows[0], transaction_date: 'PRIVATE_INVALID_DATE' }], fragments, total_rows };
+  const responses = [original, badEvidence, { rows, fragments, total_rows }];
+  const api = fixture(async () => streamedObject(responses.shift()), { realSdk: true, realEvidence: true });
+  const result = await api.generateAssistantImageBatch(args(), new AbortController().signal);
+  assert.equal(result.output.drafts.length, 1);
+  assert.equal(api.calls.length, 3);
+  const feedback = JSON.stringify(api.calls[2].body.messages);
+  assert.match(feedback, /第 1 笔交易的 transaction_date/);
+  assert.doesNotMatch(feedback, /PRIVATE_INVALID_DATE|早餐店/);
+  const [, log] = api.logs.find(([label]) => label === 'AI image output rejected');
+  assert.equal(log.stage, 'evidence');
+  assert.equal(log.field, 'transaction_date');
+  assert.equal(log.row, 1);
+});
+
+test('comparison feedback identifies the disputed field without giving the next extraction the witness value', async () => {
+  const correct = wire([row]);
+  const { rows, fragments, total_rows } = evidenceFixture.fromWire(correct);
+  const responses = [wire([{ ...row, amount_cents: 45678 }]), { rows, fragments, total_rows }, correct];
+  const api = fixture(async () => streamedObject(responses.shift()), { realSdk: true, realEvidence: true });
+  const result = await api.generateAssistantImageBatch(args(), new AbortController().signal);
+  assert.equal(result.output.drafts[0].amount_cents, row.amount_cents);
+  assert.equal(api.calls.length, 3);
+  const feedback = JSON.stringify(api.calls[2].body.messages.at(-1));
+  assert.match(feedback, /第 1 笔交易的金额两次识别不一致/);
+  assert.doesNotMatch(feedback, /45678|1200|早餐店/);
+  const [, log] = api.logs.find(([label]) => label === 'AI image output rejected');
+  assert.equal(log.stage, 'comparison');
+  assert.equal(log.field, 'amount_cents');
 });
 
 test('transport, quota, credentials, truncation and empty text do not trigger output retries', async () => {
@@ -833,7 +879,9 @@ test('blind original-image evidence catches a self-consistent omitted row before
   assert.ok(auditText.includes('2026年10月'));
   const pixels = audit.messages.flatMap(message => Array.isArray(message.content) ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []);
   assert.deepEqual(pixels, [images[2]]);
-  assert.ok(JSON.stringify(api.calls[2].body.messages).includes('另一商户'), 'retry receives observed data without appending rows in code');
+  const retryText = JSON.stringify(api.calls[2].body.messages.at(-1));
+  assert.match(retryText, /交易笔数或范围不一致/);
+  assert.doesNotMatch(retryText, /另一商户|18:30:14/, 'retry rereads the image without copying the observation');
   const missingProof = structuredClone(result); delete missingProof.coverage;
   const wrongProof = structuredClone(result); wrongProof.coverage.rows[1].amount_cents--;
   for (const corrupt of [missingProof, wrongProof]) {

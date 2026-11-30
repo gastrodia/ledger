@@ -230,7 +230,7 @@ test('invalid compact screenshot references expose neither provisional cards nor
     gate.resolve();
     const events = await watched.done;
     assert.deepEqual(events.map(event => event.type), ['status', 'error']);
-    assert.match(events.at(-1).message, /截图.*(?:识别|分批)|引用无效/);
+    assert.equal(events.at(-1).message, 'AI 识别结果未通过账单校验。');
     assert.equal(statements.length, 2);
   }
 });

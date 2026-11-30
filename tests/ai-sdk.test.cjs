@@ -39,6 +39,7 @@ function loadAdapter(fetchImpl, env = {}, logs = [], globals = {}) {
       if (id === '@ai-sdk/openai-compatible') return compatible;
       if (id === '@/lib/structured-output') return loadModule('lib/structured-output.ts');
       if (id === '@/lib/assistant-agent-step') return stepContract;
+      if (id === '@/lib/assistant-image-contract') return require('./helpers/assistant-contracts.cjs')(id);
       if (id === '@/lib/ai-network-diagnostics') return { observeAiConnection: (_metadata, run) => run() };
       assert.fail(`Unexpected adapter dependency ${id}`);
     },

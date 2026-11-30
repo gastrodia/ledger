@@ -236,7 +236,9 @@ function routes({ session = { userId: 'owner' }, provider = JSON.stringify(plan)
 function adaptProvider(settings, raw) {
   if (settings.schemaName === 'ledger_record_page') return { plan: raw, segments: [{ text: JSON.parse(settings.messages.at(-1).content).remaining, draft_indexes: raw.drafts.map((_, i) => i + 1) }] };
   if (settings.schemaName !== 'ledger_image_batch') return raw;
-  const label = settings.messages.at(-1).content.filter(part => part.type === 'text').at(-1).text;
+  const targetMessage = settings.messages.find(message => Array.isArray(message.content)
+    && message.content.some(part => part.type === 'file'));
+  const label = targetMessage.content.filter(part => part.type === 'text').at(-1).text;
   const target = Number(label.match(/原始第(\d+)张/)[1]), local = Number(label.match(/source\.image_index=(\d+)/)[1]);
   let drafts = raw.drafts.some(d => d.source) ? raw.drafts.filter(d => !d.source || d.source.image_index === target) : raw.drafts;
   drafts = drafts.map((d, i) => ({ ...d, source: { ...(d.source || { time: null, transaction_id: null, kind: 'unknown' }), image_index: local, row_index: i + 1 } }));

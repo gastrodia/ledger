@@ -2,6 +2,7 @@ import { generateText, Output, streamText, wrapLanguageModel, type FlexibleSchem
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { structuredOutputMiddleware } from "@/lib/structured-output";
 import { AssistantAgentStepError } from "@/lib/assistant-agent-step";
+import { AssistantImageOutputError } from "@/lib/assistant-image-contract";
 import { observeAiConnection } from "@/lib/ai-network-diagnostics";
 
 // Server-side only. Never return this configuration or provider payloads to the client.
@@ -12,6 +13,7 @@ export const BAILIAN_ASR_MODEL = "qwen3-asr-flash";
 export class BailianError extends Error {
   /** Only our schema's field/rule error may survive SDK wrapping. */
   stepValidationError?: AssistantAgentStepError;
+  imageValidationError?: AssistantImageOutputError;
   constructor(public status: number, public code = "") {
     super("百炼请求失败");
     this.name = "BailianError";
@@ -58,6 +60,7 @@ function providerError(error: unknown): BailianError {
       let cause: unknown = e.cause;
       for (let depth = 0; depth < 8 && cause && typeof cause === "object"; depth++) {
         if (cause instanceof AssistantAgentStepError) { failure.stepValidationError = cause; break; }
+        if (cause instanceof AssistantImageOutputError) { failure.imageValidationError = cause; break; }
         cause = (cause as { cause?: unknown }).cause;
       }
     }

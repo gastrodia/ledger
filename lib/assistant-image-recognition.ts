@@ -1,7 +1,7 @@
 import { jsonSchema, type ModelMessage, type UserContent } from "ai";
 import { z } from "zod";
 import { type AssistantCategory, type AssistantMember } from "@/lib/assistant";
-import { ASSISTANT_IMAGE_DESCRIPTION_RULE, assistantImageSourceSchema } from "@/lib/assistant-image-contract";
+import { ASSISTANT_IMAGE_DESCRIPTION_RULE, assistantImageSourceSchema, imageSchemaError } from "@/lib/assistant-image-contract";
 import { MAX_ASSISTANT_IMAGES } from "@/lib/assistant-images";
 import type { AssistantModelOutput } from "@/lib/assistant-output";
 
@@ -79,11 +79,13 @@ export function buildAssistantImageRecognition({ today, message, images, categor
     { role: "system", content: `${ASSISTANT_IMAGE_PROMPT}\n可用数据：${JSON.stringify(context)}` },
     { role: "user", content },
   ];
-  const expandOutput = (raw: unknown): AssistantModelOutput => {
+  const expandOutput = (raw: unknown, startRow?: number): AssistantModelOutput => {
     // Recheck even when called outside the SDK so unknown/foreign references
     // can never turn into an invented ID or silently become an unassigned row.
     const result = parse(raw);
-    if (!result.success) throw new Error("AI 返回的截图识别格式或分类、成员引用无效，请重试。");
+    if (!result.success) throw startRow === undefined
+      ? new Error("AI 返回的截图识别格式或分类、成员引用无效，请重试。")
+      : imageSchemaError(result.error, startRow);
     const output = result.data;
     return {
       action: output.action, reply: output.reply, query: null, update: null, undo: null, remove: null, event: null, command: null, edit: null, confirm: null, navigation: null,
