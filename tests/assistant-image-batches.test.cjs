@@ -351,6 +351,32 @@ test('single-image and all-fragment results expose exclusions without inventing 
   assert.deepEqual(plain(noDrafts.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }]);
 });
 
+test('description-only conflicts reach the review summary without a model retry or unresolved boundary deduplication', async () => {
+  const transit = { ...row, amount_cents: 345, description: '深圳通乘车', date: '2026-11-18' };
+  const candidate = wire([
+    { ...transit, source: source(1, 1, { start: '15:49:27', end: '16:47:09' }) },
+    { ...transit, source: source(1, 2, { start: '13:08:00', end: '14:11:37' }) },
+  ]);
+  const fragment = { text: '顶部地铁 2026-11-21', reason: '实际金额被遮挡' };
+  const evidence = evidenceFixture.fromWire(candidate);
+  const observation = { total_rows: 2, rows: evidence.rows.map(row => ({ ...row, description: '地铁' })), fragments: [fragment] };
+  const api = fixture(async request => request.schemaName === 'ledger_image_evidence' ? observation : candidate, { realEvidence: true });
+  const first = await api.generateAssistantImageBatch(args(), new AbortController().signal);
+  assert.equal(api.calls.length, 2);
+  const single = finalize(api, [first], 1);
+  assert.deepEqual(plain(single.drafts.map(draft => draft.description)), ['深圳通乘车', '深圳通乘车']);
+  assert.deepEqual(plain(single.import_summary.warnings), ['第 1 张截图有 2 笔交易描述待核对。']);
+  assert.deepEqual(plain(single.import_summary.excluded_fragments), [{ image_index: 1, ...fragment }]);
+  assert.equal(single.import_summary.review_required, true);
+
+  const second = completed(api, 1, [{ ...candidate.drafts[1], source: { ...candidate.drafts[1].source, row_index: 1 } }]);
+  const third = completed(api, 2, [{ ...candidate.drafts[1], source: { ...candidate.drafts[1].source, row_index: 1 } }]);
+  const merged = finalize(api, [first, second, third], 3);
+  assert.equal(merged.drafts.length, 3);
+  assert.equal(merged.import_summary.removed_duplicates, 1, 'the separately verified boundary still deduplicates');
+  assert.ok(merged.import_summary.warnings.some(warning => /疑似重复.*已保留/.test(warning)));
+});
+
 test('finalization requires exactly one checkpoint per original image and rejects foreign IDs', () => {
   const api = fixture();
   const first = completed(api, 0, [row]);
@@ -742,6 +768,27 @@ test('a failed second screenshot page resumes its first twenty validated rows wi
   assert.deepEqual(starts,[1,21,21]); assert.equal(result.output.drafts.length,25);
 });
 
+test('a description conflict cannot pass if a later page makes the transaction ambiguous', async () => {
+  const firstRows = Array.from({ length: 20 }, (_, index) => ({ ...row, amount_cents: 1200 + index, source: source(1, index + 1) }));
+  const first = wire(firstRows, { total_rows: 21 });
+  const last = wire([{ ...row, source: source(1, 21) }], { total_rows: 21 });
+  let candidate;
+  const api = fixture(async request => {
+    if (request.schemaName === 'ledger_image_batch') {
+      candidate = request.messages[0].content.includes('本页仅输出图内第21至') ? last : first;
+      return candidate;
+    }
+    const { rows, total_rows } = evidenceFixture.fromWire(candidate);
+    if (candidate === first) rows[0].description = '类别标题';
+    return { total_rows, rows, fragments: [] };
+  }, { realEvidence: true });
+  const savedPageCounts = [];
+  await assert.rejects(api.generateAssistantImageBatch(args(0, {
+    onPage: pages => savedPageCounts.push(pages.length),
+  }), new AbortController().signal), /第 1 笔.*无法逐笔对应/);
+  assert.deepEqual(savedPageCounts, [1, 2, 0], 'clear the combined invalid cache so the disputed page can be read again');
+});
+
 test('a missing later row, repeated cursor or changed screenshot total cannot publish a partial group', async () => {
   for(const invalid of ['gap','total','short']) {
     const api=fixture(async settings=> {
@@ -804,7 +851,7 @@ test('persistent coverage disagreement fails within the original attempt budget 
   for (const candidate of [wire([row]), wire([], { action: 'chat', outcome: 'empty' })]) {
     const api = fixture(async request => request.schemaName === 'ledger_image_evidence' ? observation : candidate, { realEvidence: true });
     let checkpoints = 0;
-    await assert.rejects(api.generateAssistantImageBatch(args(0, { onPage: () => { checkpoints++; } }), new AbortController().signal), /独立逐行证据/);
+    await assert.rejects(api.generateAssistantImageBatch(args(0, { onPage: () => { checkpoints++; } }), new AbortController().signal), /交易笔数或范围不一致/);
     assert.equal(api.calls.filter(([request]) => request.schemaName === 'ledger_image_batch').length, api.ASSISTANT_IMAGE_BATCH_MAX_ATTEMPTS);
     assert.equal(api.calls.filter(([request]) => request.schemaName === 'ledger_image_evidence').length, 1);
     assert.equal(checkpoints, 0);

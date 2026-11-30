@@ -79,7 +79,7 @@ function zeroAmountRow(row: ImageRow): boolean {
  * Zero-amount image rows are omitted; other rows with missing, conflicting or
  * ambiguous provenance remain intact for review.
  */
-export function mergeAssistantImageImport(raw: unknown, imageCount: number): { output: unknown; summary?: AssistantImageImportSummary } {
+export function mergeAssistantImageImport(raw: unknown, imageCount: number, descriptionsToReview?: ReadonlySet<ImageRow>): { output: unknown; summary?: AssistantImageImportSummary } {
   const output = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
   if (imageCount < 1 || !output || typeof output !== "object" || Array.isArray(output)) return { output: raw };
   const plan = output as Record<string, unknown>;
@@ -158,6 +158,10 @@ export function mergeAssistantImageImport(raw: unknown, imageCount: number): { o
           warn("相邻截图中的相似交易存在支付方式或成员冲突，已保留，请逐笔核对。");
         }
         if (!left.every((row, offset) => sameTransaction(row, right[offset], imageCount))) continue;
+        if (left.some((row, offset) => descriptionsToReview?.has(row) || descriptionsToReview?.has(right[offset]))) {
+          warn("相邻截图中有疑似重复的账目需要核对描述，已保留，请逐笔核对。");
+          return null;
+        }
         // Repeated fully identical rows within either original screenshot make
         // this boundary ambiguous even if their minute and amount match.
         if (left.some((row, offset) => previous.filter(candidate => sameTransaction(row, candidate, imageCount)).length !== 1

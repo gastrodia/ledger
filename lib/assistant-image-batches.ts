@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { jsonSchema, type ModelMessage, type UserContent } from "ai";
 import { z } from "zod";
-import { assistantImageSourceSchema, assistantImageDateEvidenceSchema, readAssistantImageDateEvidence, readAssistantImageDateContext, validateAssistantImageEvidence, type AssistantImageEvidence, type AssistantImageDateContext } from "@/lib/assistant-image-contract";
+import { AssistantImageEvidenceError, assistantImageDescriptionsToReview, assistantImageSourceSchema, assistantImageDateEvidenceSchema, readAssistantImageDateEvidence, readAssistantImageDateContext, validateAssistantImageEvidence, type AssistantImageEvidence, type AssistantImageDateContext } from "@/lib/assistant-image-contract";
 export type { AssistantImageDateContext } from "@/lib/assistant-image-contract";
 import { ASSISTANT_RECORD_BATCH_SIZE, validatePlan, type AssistantCategory, type AssistantMember, type AssistantPlan } from "@/lib/assistant";
 import type { AssistantGenerationInput } from "@/lib/assistant-generation";
@@ -15,7 +15,7 @@ import { generateAssistantImageEvidence } from "@/lib/assistant-image-evidence";
 
 // Changes to the prompt, schema, provenance mapping or merge contract require a
 // new version so a resumed task cannot mix incompatible recognition results.
-export const ASSISTANT_IMAGE_BATCH_VERSION = "target-image-v10";
+export const ASSISTANT_IMAGE_BATCH_VERSION = "target-image-v11";
 export const ASSISTANT_IMAGE_BATCH_TIMEOUT_MS = 90_000;
 export const ASSISTANT_IMAGE_BATCH_MAX_ATTEMPTS = 3;
 export class AssistantImageBatchError extends Error {}
@@ -208,10 +208,20 @@ export async function generateAssistantImageBatch(args: AssistantImageBatchInput
   const drafts = pages.flatMap(page => page.output.drafts);
   const dependencies = pages.map(page => page.date_dependency).filter((context): context is AssistantImageDateContext => !!context);
   if (dependencies.some(context => !sameAssistantImageDateContext(context, dependencies[0]))) throw new AssistantImageBatchError(INVALID_BATCH);
-  return { ...last, outcome: drafts.length ? "complete" : first.outcome,
+  const result: AssistantImageBatchResult = { ...last, outcome: drafts.length ? "complete" : first.outcome,
     date_dependency: dependencies[0] ?? null,
     coverage: { start_row: 1, total_rows: total!, rows: pages.flatMap(page => page.coverage!.rows), fragments: pages.flatMap(page => page.coverage!.fragments) },
     output: { ...last.output, drafts, reply: `本图已完整提取 ${drafts.length} 笔待核对账单。` } };
+  if (pages.length > 1) {
+    try { validateAssistantImageEvidence(result.coverage, drafts, 1, total!); }
+    catch (error) {
+      if (!(error instanceof AssistantImageEvidenceError)) throw error;
+      // An occurrence can look unique on one page and be ambiguous on the whole image.
+      await args.onPage?.([]);
+      throw new AssistantImageBatchError(error.message);
+    }
+  }
+  return result;
 }
 
 async function generateAssistantImagePage(args: AssistantImageBatchInput, signal: AbortSignal): Promise<AssistantImageBatchResult> {
@@ -265,7 +275,10 @@ async function generateAssistantImagePage(args: AssistantImageBatchInput, signal
           signal.throwIfAborted();
           if (batchSignal.aborted || Date.now() >= deadline) throw new BailianError(504, "timeout");
           try { result.coverage = validateAssistantImageEvidence(evidence, result.output.drafts, args.page!.start, result.total_rows!); }
-          catch { throw new AssistantImageBatchError("截图账目未通过独立逐行证据核验，请重试。"); }
+          catch (error) {
+            if (!(error instanceof AssistantImageEvidenceError)) throw error;
+            throw new AssistantImageBatchError(error.message);
+          }
         }
         outcome = result.outcome;
         return result;
@@ -346,6 +359,12 @@ export function finalizeAssistantImageBatches(raw: unknown[], imageCount: number
     drafts: [], query: null, update: null, undo: null,
   }, categories, members, randomUUID);
   const drafts = checked.flatMap(result => result.output.drafts);
+  const descriptionsToReview = new Set<AssistantModelOutput["drafts"][number]>();
+  const descriptionWarnings = checked.flatMap(result => {
+    const disputed = assistantImageDescriptionsToReview(result.coverage!, result.output.drafts);
+    for (const draft of disputed) descriptionsToReview.add(draft);
+    return disputed.length ? [`第 ${result.image_index} 张截图有 ${disputed.length} 笔交易描述待核对。`] : [];
+  });
   // Each page observes the whole image, so an edge fragment may recur on
   // several pages. Preserve its source image and show identical observations once.
   const excludedFragments = checked.flatMap(result => {
@@ -356,17 +375,21 @@ export function finalizeAssistantImageBatches(raw: unknown[], imageCount: number
   const merged = mergeAssistantImageImport({
     action: "record", reply: "已生成待确认草稿，请核对金额、日期、年份和截图重叠部分后确认入账。",
     drafts, query: null, update: null, undo: null,
-  }, imageCount);
+  }, imageCount, descriptionsToReview);
   const plan = !drafts.length ? validatePlan({
     action: "chat", reply: `本次截图没有可生成的收支草稿。${empty.map(result => `第${result.image_index}张：${result.output.reply.slice(0, 500)}`).join("\n")}`,
     drafts: [], query: null, update: null, undo: null,
   }, categories, members, randomUUID) : validatePlan(merged.output, categories, members, randomUUID);
-  if (merged.summary && drafts.length) { plan.import_summary = merged.summary; plan.reply = assistantImageImportReply(merged.summary); }
-  if (excludedFragments.length) {
-    plan.import_summary = {
-      ...(plan.import_summary ?? { image_count: imageCount, extracted_count: drafts.length, removed_duplicates: 0, retained_count: plan.drafts.length, warnings: [] }),
-      review_required: true, excluded_fragments: excludedFragments,
+  if (merged.summary || descriptionWarnings.length || excludedFragments.length) {
+    const summary = merged.summary ?? {
+      image_count: imageCount, extracted_count: drafts.length, removed_duplicates: 0, retained_count: plan.drafts.length,
+      review_required: false, warnings: [],
     };
+    summary.warnings.push(...descriptionWarnings);
+    if (descriptionWarnings.length || excludedFragments.length) summary.review_required = true;
+    if (excludedFragments.length) summary.excluded_fragments = excludedFragments;
+    plan.import_summary = summary;
+    if (drafts.length && (merged.summary || descriptionWarnings.length)) plan.reply = assistantImageImportReply(summary);
   }
   if (drafts.length && empty.length) plan.reply += `第${empty.map(result => result.image_index).join("、")}张未生成非零收支草稿，请核对。`;
   return plan;

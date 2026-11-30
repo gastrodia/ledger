@@ -1064,6 +1064,40 @@ if (PGlite) {
     assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
   });
 
+  test('real PostgreSQL: the previous image contract keeps completed images when the failed image is retried', async t => {
+    let failFirst = true;
+    const calls = [];
+    const f = await databaseFixture(t, { provider: { bailianObjectStream: async settings => {
+      const output = imageBatch(settings), target = Number(output.drafts[0].description.split(' ')[1]);
+      calls.push(target);
+      if (target === 1 && failFirst) throw new Error('network');
+      return output;
+    } } });
+    await f.tasks.createAssistantTask('owner', body({ images: Array(3).fill('data:image/png;base64,YWJj') }));
+    let continuation = await f.tasks.runAssistantTask('owner', taskId);
+    while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
+    const old = (await f.db.query('SELECT payload,image_checkpoint FROM assistant_tasks')).rows[0];
+    const checkpoint = old.image_checkpoint;
+    assert.deepEqual(checkpoint.results.map(Boolean), [false, true, true]);
+    checkpoint.version = 'target-image-v10';
+    const input = f.load('lib/assistant-generation.ts').validateAssistantInput(old.payload);
+    const categories = (await f.db.query('SELECT id,name,type FROM categories WHERE user_id=$1 ORDER BY created_at', ['owner'])).rows;
+    const members = (await f.db.query('SELECT id,name FROM members WHERE user_id=$1 ORDER BY created_at', ['owner'])).rows;
+    checkpoint.key = crypto.createHash('sha256').update(JSON.stringify({ version: checkpoint.version, input,
+      model: 'fixture-object', categories, members })).digest('hex');
+    await f.db.query('UPDATE assistant_tasks SET image_checkpoint=$1::jsonb', [JSON.stringify(checkpoint)]);
+
+    failFirst = false;
+    await f.tasks.changeAssistantTask('owner', taskId, 'retry', 1);
+    continuation = await f.tasks.runAssistantTask('owner', taskId);
+    while (continuation) continuation = await f.tasks.runAssistantTask('owner', taskId, continuation);
+    assert.deepEqual(calls, [1, 2, 3, 1]);
+    const saved = await f.tasks.getAssistantTask('owner', taskId);
+    assert.equal(saved.status, 'succeeded');
+    assert.equal(saved.result.drafts.length, 3);
+    assert.deepEqual((await f.db.query('SELECT * FROM transactions')).rows, []);
+  });
+
   test('real PostgreSQL: detailed query steps persist while generating and survive task recovery', async t => {
     const started = deferred(), finish = deferred();
     const query = { start_date: '2026-10-01', end_date: '2026-10-09', type: 'expense', category_id: categoryId, member_id: memberId, keyword: '午餐' };

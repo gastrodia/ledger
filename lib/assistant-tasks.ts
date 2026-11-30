@@ -597,10 +597,10 @@ export async function runAssistantTask(userId: string, id: string, expected?: As
       const key = fingerprint(ASSISTANT_IMAGE_BATCH_VERSION);
       const total = input.images.length;
       const previous = row.image_checkpoint;
-      // Time and date evidence belong to the extraction contract. Re-read old
-      // checkpoints rather than translating incomplete provenance into the current contract.
+      // v10 used the same extraction format and required every description to match.
+      // Its validated rows remain compatible with the current description review rules.
       const checkpoint: ImageCheckpoint = previous
-        && previous.version === ASSISTANT_IMAGE_BATCH_VERSION
+        && (previous.version === ASSISTANT_IMAGE_BATCH_VERSION || previous.version === "target-image-v10")
         && previous.key === fingerprint(previous.version)
         && Array.isArray(previous.results) && previous.results.length === total
         ? { ...previous, version: ASSISTANT_IMAGE_BATCH_VERSION, key }
@@ -619,7 +619,7 @@ export async function runAssistantTask(userId: string, id: string, expected?: As
         return Number.isInteger(position) && String(position) === index && position >= 1 && position <= total
           && typeof message === "string" && Boolean(message.trim()) && message.length <= 2000 && !complete(checkpoint.results[position - 1]);
       }));
-      if (checkpoint.attempt !== row.attempt) {
+      if (checkpoint.attempt !== row.attempt || previous?.version !== ASSISTANT_IMAGE_BATCH_VERSION) {
         // Keep successful targets. Resolve dependencies in image order after
         // predecessors recover, rather than invalidating an entire suffix.
         checkpoint.attempt = row.attempt;

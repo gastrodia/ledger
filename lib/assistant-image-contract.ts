@@ -39,19 +39,47 @@ export const assistantImageEvidenceSchema = z.object({
 }).strict();
 export type AssistantImageEvidence = z.infer<typeof assistantImageEvidenceSchema>;
 
+export class AssistantImageEvidenceError extends Error {}
+
+type ImageEvidenceDraft = {
+  description: string; type: string; amount_cents: number; transaction_date: string; source?: { time: AssistantImageSource["time"] } | null;
+};
+
+export function assistantImageDescriptionsToReview<Draft extends ImageEvidenceDraft>(evidence: AssistantImageEvidence, drafts: readonly Draft[]): Draft[] {
+  return drafts.filter((draft, index) => draft.amount_cents !== 0 && draft.description !== evidence.rows[index].description);
+}
+
 /** Evidence comes from a separate image observation, not from the draft's own
  * count. Preserve occurrence order and precision; never repair or append rows.
  */
-export function validateAssistantImageEvidence(raw: unknown, drafts: readonly {
-  description: string; type: string; amount_cents: number; transaction_date: string; source?: { time: AssistantImageSource["time"] } | null;
-}[], startRow: number, totalRows: number): AssistantImageEvidence {
+export function validateAssistantImageEvidence(raw: unknown, drafts: readonly ImageEvidenceDraft[], startRow: number, totalRows: number): AssistantImageEvidence {
   const evidence = assistantImageEvidenceSchema.parse(raw);
-  const anchor = (row: { description: string; type: string; amount_cents: number; transaction_date: string; time: AssistantImageSource["time"] }) =>
-    [row.description, row.type, row.amount_cents, row.transaction_date, row.time?.start ?? null, row.time?.end ?? null];
-  if (evidence.start_row !== startRow || evidence.total_rows !== totalRows || evidence.rows.length !== drafts.length
-    || evidence.rows.some((row, index) => JSON.stringify(anchor(row)) !== JSON.stringify(anchor({ ...drafts[index], time: drafts[index].source?.time ?? null })))) {
-    throw new Error("截图账目与独立逐行证据不一致，暂未生成待确认账单。");
+  if (evidence.start_row !== startRow || evidence.total_rows !== totalRows || evidence.rows.length !== drafts.length) {
+    throw new AssistantImageEvidenceError("两次识别的交易笔数或范围不一致，请重试。");
   }
+
+  const fields = ["收支方向", "金额", "日期", "开始时间", "结束时间"];
+  const facts = (row: Pick<ImageEvidenceDraft, "type" | "amount_cents" | "transaction_date">, time: AssistantImageSource["time"]) =>
+    [row.type, row.amount_cents, row.transaction_date, time?.start ?? null, time?.end ?? null];
+  const observations = evidence.rows.map(row => facts(row, row.time));
+  const counts = new Map<string, number>();
+  for (const observation of observations) {
+    const key = JSON.stringify(observation);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const descriptionsToReview = new Set(assistantImageDescriptionsToReview(evidence, drafts));
+  for (const [index, draft] of drafts.entries()) {
+    const observed = observations[index];
+    const proposed = facts(draft, draft.source?.time ?? null);
+    const mismatch = observed.findIndex((value, field) => value !== proposed[field]);
+    if (mismatch !== -1) {
+      throw new AssistantImageEvidenceError(`第 ${startRow + index} 笔交易的${fields[mismatch]}两次识别不一致，请重试。`);
+    }
+    if (descriptionsToReview.has(draft) && counts.get(JSON.stringify(observed))! > 1) {
+      throw new AssistantImageEvidenceError(`第 ${startRow + index} 笔存在收支方向、金额、日期和时间相同的账目，且描述有分歧，无法逐笔对应。请核对原图后重试。`);
+    }
+  }
+
   return evidence;
 }
 
